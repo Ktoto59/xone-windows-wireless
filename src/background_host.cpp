@@ -58,6 +58,7 @@ void check_setup_process(HANDLE process,uint64_t started,const fs::path &expecte
         !QueryFullProcessImageNameW(process,0,path,&length) || _wcsicmp(path,expected.c_str()))
         throw std::runtime_error("Runtime process identity changed or cannot be verified. Retry Setup.");
 }
+uint64_t setup_filetime(const FILETIME &time){return (uint64_t(time.dwHighDateTime)<<32)|time.dwLowDateTime;}
 void setup_stop(const fs::path &host_path,DWORD host_pid,uint64_t host_ticks,DWORD radio_pid,uint64_t radio_ticks){
     auto runtime_root=host_path.parent_path().parent_path();
     if(runtime_root.filename()==L"outputs")runtime_root=runtime_root.parent_path();
@@ -71,6 +72,7 @@ void setup_stop(const fs::path &host_path,DWORD host_pid,uint64_t host_ticks,DWO
     if(runtime.value("Worker",Json())!=host_id)
         throw std::runtime_error("Runtime worker identity is missing or ambiguous.");
     const auto radio_id=runtime.value("Radio",Json());
+    FILETIME radio_exited{};
     if(radio_pid){
         Handle radio(open_setup_process(radio_pid));
         check_setup_process(radio.value,radio_ticks,host_path.parent_path()/L"xone-probe-cpp.exe");
@@ -84,6 +86,9 @@ void setup_stop(const fs::path &host_path,DWORD host_pid,uint64_t host_ticks,DWO
         DWORD exit_code=0;
         if(!GetExitCodeProcess(radio.value,&exit_code) || exit_code!=0)
             throw std::runtime_error("The radio exited without confirming graceful shutdown.");
+        FILETIME born{},kernel{},user{};
+        if(!GetProcessTimes(radio.value,&born,&radio_exited,&kernel,&user))
+            throw std::runtime_error("Cannot verify when the radio exited.");
     }else if(!radio_id.is_null() || runtime.value("Running",true)){
         throw std::runtime_error("A radio is present but its process identity was not verified.");
     }
@@ -92,6 +97,14 @@ void setup_stop(const fs::path &host_path,DWORD host_pid,uint64_t host_ticks,DWO
     if(current.value("Worker",Json())!=host_id || (!current_radio.is_null() && current_radio!=radio_id))
         throw std::runtime_error("Runtime ownership changed during shutdown. Retry Setup.");
     check_setup_process(host.value,host_ticks,host_path);
+    if(radio_pid){
+        // RC.7 can retry a stopped radio after four seconds. Refuse a stale
+        // handoff if Setup was suspended between observing exit and stopping the host.
+        FILETIME now{};GetSystemTimePreciseAsFileTime(&now);
+        const auto observed=setup_filetime(now),exited=setup_filetime(radio_exited);
+        if(observed<exited || observed-exited>10'000'000)
+            throw std::runtime_error("The radio shutdown observation is stale. Retry Setup.");
+    }
     memory.request_stop();
     if(WaitForSingleObject(host.value,35000)!=WAIT_OBJECT_0)
         throw std::runtime_error("The host did not exit after its graceful stop request.");
@@ -109,9 +122,10 @@ void setup_check_adapter(){
             Handle probe(CreateFileW(path.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,
                 FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OVERLAPPED,nullptr));
             if(probe.value!=INVALID_HANDLE_VALUE){opened=true;continue;}
-            error=GetLastError();
-            if(error==ERROR_SHARING_VIOLATION || error==ERROR_ACCESS_DENIED)
-                throw std::runtime_error("Cannot verify exclusive WinUSB access for "+xone::utf8(adapter.instance)+": "+xone::win_error(error));
+            const auto open_error=GetLastError();
+            if(open_error==ERROR_SHARING_VIOLATION)
+                throw std::runtime_error("Cannot verify exclusive WinUSB access for "+xone::utf8(adapter.instance)+": "+xone::win_error(open_error));
+            if(error!=ERROR_ACCESS_DENIED)error=open_error;
         }
         if(!opened)throw std::runtime_error("Cannot check WinUSB ownership for "+xone::utf8(adapter.instance)+": "+xone::win_error(error));
     }

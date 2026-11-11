@@ -203,8 +203,8 @@ begin
   if not Exec(ProgramPath, Parameters, ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
     Result := 'Could not start the Setup preflight. Retry Setup. Windows error: ' + IntToStr(ResultCode)
   else if ResultCode <> 0 then
-    Result := 'Setup preflight failed. Close the conflicting runtime or correct the reported error, then retry.' +
-      #13#10 + 'Exit code: ' + IntToStr(ResultCode);
+    Result := 'Setup preflight failed. Close the conflicting runtime or correct the reported error, then retry.' + #13#10 +
+      'Exit code: ' + IntToStr(ResultCode);
   if Result <> '' then begin
     if LoadStringsFromFile(ResultPath + '.error.txt', Lines) then
       for I := 0 to GetArrayLength(Lines) - 1 do
