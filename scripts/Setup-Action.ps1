@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 [CmdletBinding()]
-param([Parameter(Mandatory=$true)][ValidateSet('Prepare','Bind','Restore','Remove','Upgrade','Start','Stop','SwitchToBridge','SwitchToStock','Discover','AutomaticEnable','AutomaticDisable','AutomaticSetup','UseCpp','UsePython','Configure','Enroll','InitializePreferences','ConfigureStartup')][string]$Action,
+param([Parameter(Mandatory=$true)][ValidateSet('Prepare','Bind','Restore','Remove','Upgrade','Preflight','PreflightCheck','Start','Stop','SwitchToBridge','SwitchToStock','Discover','AutomaticEnable','AutomaticDisable','AutomaticSetup','UseCpp','UsePython','Configure','Enroll','InitializePreferences','ConfigureStartup')][string]$Action,
       [string]$InstanceId='',[string]$ResultPath='',[string]$DiscoveryPath='',[string]$Profile='',
-      [ValidateSet('on','off')][string]$Startup='on',[switch]$AfterSetup)
+      [ValidateSet('on','off')][string]$Startup='on',[switch]$AfterSetup,[string]$InstallationRoot='')
 if([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess){
     # An x86 installer/shell can launch x86 PowerShell even on x64 Windows.
     # Relaunch before dependency discovery, module imports or driver operations.
@@ -34,6 +34,11 @@ try{
     try{Start-Transcript -LiteralPath $taskTranscriptPath -Force | Out-Null;$taskTranscriptStarted=$true}catch{}
     . (Join-Path $PSScriptRoot 'Setup-Helpers.ps1')
     switch($Action){
+        {$_ -in @('Preflight','PreflightCheck')} {
+            if(-not $InstallationRoot -or -not [IO.Path]::IsPathRooted($InstallationRoot)){throw 'Setup did not provide a valid installation path.'}
+            $script:XoneSetupStage='RuntimePreflight'
+            Invoke-XoneSetupPreflight ([IO.Path]::GetFullPath($InstallationRoot).TrimEnd('\')) (Join-Path $PSScriptRoot 'xone-background.exe') -CheckOnly:($Action -eq 'PreflightCheck')
+        }
         InitializePreferences {
             $path=Join-Path $taskRoot 'config/app.local.json'
             $owner=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -46,10 +51,12 @@ try{
         Prepare {Initialize-XonePrerequisites $taskRoot}
         Configure {$taskResult.ReconnectRequired=(Initialize-XoneApplication $taskRoot $InstanceId).ReconnectRequired}
         AutomaticSetup {
+            $script:XoneSetupStage='VerifyRuntimeIdle'
+            Assert-XoneSetupIdle (Join-Path $taskRoot 'outputs/xone-background.exe') $taskRoot
             $script:XoneSetupStage='PreviousInstallation'
             Move-XonePreviousInstallation $taskRoot
             $script:XoneSetupStage='AdapterSetup'
-            $setup=Initialize-XoneApplication $taskRoot $InstanceId -AllowPendingRestart -PreserveStockMode
+            $setup=Initialize-XoneApplication $taskRoot $InstanceId -AllowPendingRestart -PreserveStockMode -RuntimePreflightCompleted
             $taskResult.ReconnectRequired=$setup.ReconnectRequired
             $taskResult.StockMode=$setup.StockMode
         }
@@ -75,6 +82,7 @@ try{
         Upgrade {Assert-XonePanelClosed $taskRoot;Stop-XoneManagedBridge $taskRoot;Assert-XoneRadioIdle}
         Start {
             if($AfterSetup -and (Read-XoneJson (Join-Path $taskRoot 'work/application-setup.json')).StockMode){break}
+            if($AfterSetup){Assert-XoneSetupIdle (Join-Path $taskRoot 'outputs/xone-background.exe') $taskRoot}
             $usbip=Get-XoneUsbipStatus
             if(-not $usbip.Ready){throw 'Prepare USBip before starting the bridge.'}
             if(-not (Test-XoneFirmware $taskRoot)){throw 'Prepare the adapter firmware first.'}
@@ -130,7 +138,7 @@ finally{
         # Do not depend on helpers loading successfully to preserve an error.
         [void][IO.Directory]::CreateDirectory((Split-Path -Parent ([IO.Path]::GetFullPath($ResultPath))))
         [IO.File]::WriteAllText($ResultPath,($taskResult | ConvertTo-Json -Depth 6),[Text.UTF8Encoding]::new($false))
-        if(-not $taskResult.Success){[IO.File]::WriteAllText($taskErrorPath,('Stage: '+$taskResult.Stage+"`r`n"+$taskResult.Error),[Text.UTF8Encoding]::new($false))}
+        if(-not $taskResult.Success){[IO.File]::WriteAllText($taskErrorPath,('Stage: '+$taskResult.Stage+"`r`n"+$taskResult.Error),[Text.UTF8Encoding]::new($true))}
     }catch{$taskResult.Success=$false;Write-Output ('Could not save maintenance diagnostics: '+$_.Exception.Message)}
 }
 if(-not $taskResult.Success){exit 1}

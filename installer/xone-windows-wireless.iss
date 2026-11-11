@@ -1,6 +1,6 @@
 ; SPDX-License-Identifier: GPL-2.0-or-later
 #ifndef AppVersion
-  #define AppVersion "0.1.0-rc.7"
+  #define AppVersion "0.1.0-rc.8"
 #endif
 #ifndef StageDir
   #error StageDir must point to a verified public release stage
@@ -9,12 +9,14 @@
 #ifdef InstallerSmokeTest
 AppId={{40E8C37A-1A80-41D6-A4BB-0578AD2B7A19}
 AppName=xone-windows-wireless installer smoke test
+SetupMutex=xone-windows-wireless-installer-smoke
 DefaultDirName={localappdata}\Programs\xone-windows-wireless-smoke
 DefaultGroupName=xone-windows-wireless-smoke
 OutputBaseFilename=xone-installer-smoke
 #else
 AppId={{40E8C37A-1A80-41D6-A4BB-0578AD2B7A18}
 AppName=xone Wireless
+SetupMutex=Global\xone-windows-wireless-installer
 DefaultDirName={localappdata}\Programs\xone-windows-wireless
 DefaultGroupName=xone-windows-wireless
 OutputBaseFilename=xone-windows-wireless-{#AppVersion}-Setup-x64
@@ -49,6 +51,18 @@ Name: "autostart"; Description: "Start automatically when I sign in to Windows";
 Name: "startnow"; Description: "Start xone Wireless after installation"; GroupDescription: "Startup:"
 
 [Files]
+#ifdef InstallerSmokeTest
+Source: "{#SmokePreflightScript}"; DestName: "Setup-Action.ps1"; Flags: dontcopy
+#else
+Source: "{#StageDir}\scripts\Setup-Action.ps1"; Flags: dontcopy
+Source: "{#StageDir}\scripts\Setup-Helpers.ps1"; Flags: dontcopy
+Source: "{#StageDir}\scripts\Setup-Lifecycle.ps1"; Flags: dontcopy
+Source: "{#StageDir}\scripts\Device-Config.ps1"; Flags: dontcopy
+Source: "{#StageDir}\scripts\Stock-Driver.ps1"; Flags: dontcopy
+Source: "{#StageDir}\scripts\Recovery-State.ps1"; Flags: dontcopy
+Source: "{#StageDir}\scripts\Recovery-Catalog.cs"; Flags: dontcopy
+Source: "{#StageDir}\outputs\xone-background.exe"; Flags: dontcopy
+#endif
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
@@ -57,6 +71,30 @@ Name: "{group}\Stop xone Wireless"; Filename: "{sys}\WindowsPowerShell\v1.0\powe
 Name: "{group}\Uninstall xone-windows-wireless"; Filename: "{uninstallexe}"; IconFilename: "{app}\outputs\xone-background.exe"; IconIndex: 0
 
 [Code]
+var
+  SetupGate: THandle;
+  PreflightExtracted: Boolean;
+
+#ifndef InstallerSmokeTest
+function CreateSetupMutex(Attributes: LongWord; InitialOwner: Boolean; Name: String): THandle;
+  external 'CreateMutexW@kernel32.dll stdcall setuponly';
+function CloseSetupMutex(Handle: THandle): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall setuponly';
+#endif
+
+procedure ReleaseSetupGate();
+begin
+#ifndef InstallerSmokeTest
+  if SetupGate <> 0 then CloseSetupMutex(SetupGate);
+  SetupGate := 0;
+#endif
+end;
+
+procedure DeinitializeSetup();
+begin
+  ReleaseSetupGate();
+end;
+
 function NeedRestart(): Boolean;
 begin
   Result := FileExists(ExpandConstant('{app}\work\setup-restart-required.json'));
@@ -136,12 +174,58 @@ begin
   if ResultCode <> 0 then RaiseException(MaintenanceFailure(Action, Failure, ResultCode));
 end;
 
-procedure CurStepChanged(CurStep: TSetupStep);
+function RunPreflight(Action: String): String;
+var
+  ProgramPath, Parameters, ResultPath: String;
+  ResultCode, I: Integer;
+  Lines: TArrayOfString;
 begin
+  Result := '';
+  if not PreflightExtracted then begin
+    ExtractTemporaryFile('Setup-Action.ps1');
+#ifndef InstallerSmokeTest
+    ExtractTemporaryFile('Setup-Helpers.ps1');
+    ExtractTemporaryFile('Setup-Lifecycle.ps1');
+    ExtractTemporaryFile('Device-Config.ps1');
+    ExtractTemporaryFile('Stock-Driver.ps1');
+    ExtractTemporaryFile('Recovery-State.ps1');
+    ExtractTemporaryFile('Recovery-Catalog.cs');
+    ExtractTemporaryFile('xone-background.exe');
+#endif
+    PreflightExtracted := True;
+  end;
+  ResultPath := ExpandConstant('{tmp}\setup-') + Action + '.json';
+  DeleteFile(ResultPath + '.error.txt');
+  ProgramPath := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
+  Parameters := '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
+    ExpandConstant('{tmp}\Setup-Action.ps1') + '" -Action ' + Action +
+    ' -InstallationRoot "' + ExpandConstant('{app}') + '" -ResultPath "' + ResultPath + '"';
+  if not Exec(ProgramPath, Parameters, ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    Result := 'Could not start the Setup preflight. Retry Setup. Windows error: ' + IntToStr(ResultCode)
+  else if ResultCode <> 0 then
+    Result := 'Setup preflight failed. Close the conflicting runtime or correct the reported error, then retry.' +
+      #13#10 + 'Exit code: ' + IntToStr(ResultCode);
+  if Result <> '' then begin
+    if LoadStringsFromFile(ResultPath + '.error.txt', Lines) then
+      for I := 0 to GetArrayLength(Lines) - 1 do
+        Result := Result + #13#10 + Lines[I];
+    Log(Result);
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ErrorMessage: String;
+begin
+  if (CurStep = ssInstall) or (CurStep = ssPostInstall) then begin
+    ErrorMessage := RunPreflight('PreflightCheck');
+    if ErrorMessage <> '' then RaiseException(ErrorMessage);
+  end;
   if CurStep = ssPostInstall then begin
     ApplyMaintenance('InitializePreferences', 'Saving installation preferences...', 'Could not save installation preferences.', False);
     ApplyMaintenance('AutomaticSetup', 'Preparing adapter and Windows components...', 'Adapter setup did not complete.', True);
     ApplyMaintenance('ConfigureStartup', 'Applying Windows sign-in settings...', 'Could not apply startup settings.', False);
+    ReleaseSetupGate();
     if WizardIsTaskSelected('startnow') and not NeedRestart then
       ApplyMaintenance('Start', 'Starting xone Wireless...', 'Could not start the bridge.', False);
   end;
@@ -158,16 +242,24 @@ begin
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
-var
-  ResultCode: Integer;
 begin
   Result := '';
-  if FileExists(ExpandConstant('{app}\scripts\Setup-Action.ps1')) then begin
-    if not RunMaintenance('Upgrade', False, ResultCode) then
-      Result := 'Could not stop the previous bridge. Close it and retry.'
-    else if ResultCode <> 0 then
-      Result := 'The previous bridge could not be stopped. Keep its recovery data and retry after it exits.';
+#ifndef InstallerSmokeTest
+  if SetupGate = 0 then begin
+    SetupGate := CreateSetupMutex(0, False, 'Global\xone-windows-wireless-setup');
+    if (SetupGate = 0) or (DLLGetLastError = 183) then begin
+      ReleaseSetupGate();
+      Result := 'Could not reserve the xone runtime for Setup. Close other xone installers and retry.';
+      Exit;
+    end;
   end;
+#endif
+  try
+    Result := RunPreflight('Preflight');
+  except
+    Result := 'Could not prepare the Setup preflight. ' + GetExceptionMessage;
+  end;
+  if Result <> '' then ReleaseSetupGate();
 end;
 
 function InitializeUninstall(): Boolean;

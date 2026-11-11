@@ -4,12 +4,57 @@
 using namespace xone;using namespace std::chrono_literals;
 void require(bool value){if(!value)throw std::runtime_error("Memory IPC assertion failed");}
 template<class F> void until(F test){const auto end=std::chrono::steady_clock::now()+3s;while(!test()){if(std::chrono::steady_clock::now()>end)throw std::runtime_error("Memory IPC wait timed out");std::this_thread::sleep_for(1ms);}}
+Json process_identity(HANDLE process,DWORD pid){
+    FILETIME born{},exit{},kernel{},user{};
+    require(GetProcessTimes(process,&born,&exit,&kernel,&user)!=FALSE);
+    const auto ticks=(uint64_t(born.dwHighDateTime)<<32|born.dwLowDateTime)+504911232000000000ULL;
+    return {{"Pid",pid},{"StartTicks",ticks}};
+}
+int serve_setup_fixture(const std::filesystem::path &root,std::wstring_view mode){
+    if(mode==L"unowned"){
+        std::cout<<"READY"<<std::endl;
+        std::this_thread::sleep_for(26s);
+        return 0;
+    }
+    RuntimeState memory(root,true);
+    const auto host=process_identity(GetCurrentProcess(),GetCurrentProcessId());
+    Json radio;
+    HANDLE child_process=nullptr;
+    if(mode==L"normal" || mode==L"hung"){
+        const auto exe=root/L"outputs/xone-probe-cpp.exe";
+        auto command=L"\""+exe.wstring()+L"\" run \""+root.wstring()+L"\" "+std::wstring(mode);
+        STARTUPINFOW startup{};startup.cb=sizeof(startup);PROCESS_INFORMATION child{};
+        require(CreateProcessW(exe.c_str(),command.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,nullptr,&startup,&child)!=FALSE);
+        CloseHandle(child.hThread);child_process=child.hProcess;
+        radio=process_identity(child_process,child.dwProcessId);
+    }
+    const auto publish=[&](const char *phase){
+        memory.publish(RuntimeState::host,Json({{"Phase",phase},{"Process",host},{"CleanupErrors",Json::array()}}).dump());
+    };
+    publish("Testing");
+    memory.publish(RuntimeState::running,Json({{"Running",child_process!=nullptr},{"Worker",host},{"Radio",radio}}).dump());
+    until([&]{return memory.read(RuntimeState::running).contains("Radio");});
+    std::cout<<"READY"<<std::endl;
+    const bool stopped=WaitForSingleObject(memory.stop_event(),26000)==WAIT_OBJECT_0;
+    bool radio_stopped=true;
+    if(child_process){
+        radio_stopped=WaitForSingleObject(child_process,0)==WAIT_OBJECT_0;
+        CloseHandle(child_process);
+    }
+    if(stopped && radio_stopped && mode!=L"host-fails"){publish("Stopped");return 0;}
+    return 1;
+}
 int wmain(int argc,wchar_t **argv){try{
+    if(argc==4 && std::wstring_view(argv[1])==L"--setup-fixture")
+        return serve_setup_fixture(argv[2],argv[3]);
+    if(argc==4 && std::wstring_view(argv[1])==L"run"){
+        if(std::wstring_view(argv[3])==L"hung"){std::this_thread::sleep_for(23s);return 0;}
+        RuntimeState memory(argv[2],false);
+        return WaitForSingleObject(memory.radio_stop_event(),20000)==WAIT_OBJECT_0 && !memory.stopped()?0:1;
+    }
     if(argc==3 && std::wstring_view(argv[1])==L"--serve"){
         RuntimeState memory(argv[2],true);
-        FILETIME born{},exit{},kernel{},user{};require(GetProcessTimes(GetCurrentProcess(),&born,&exit,&kernel,&user)!=FALSE);
-        const auto ticks=(uint64_t(born.dwHighDateTime)<<32|born.dwLowDateTime)+504911232000000000ULL;
-        const Json identity={{"Pid",GetCurrentProcessId()},{"StartTicks",ticks}};
+        const auto identity=process_identity(GetCurrentProcess(),GetCurrentProcessId());
         memory.publish(RuntimeState::host,Json({{"Phase","Testing"},{"Process",identity}}).dump());
         memory.publish(RuntimeState::running,Json({{"Running",true},{"Worker",identity}}).dump());
         until([&]{return memory.read(RuntimeState::host).value("Phase",std::string{})=="Testing";});

@@ -44,7 +44,8 @@ try{
 function Read-XoneJson($Path){if(Test-Path -LiteralPath $Path){Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json}}
 function Write-XoneJson($Path,$Value){[void][IO.Directory]::CreateDirectory((Split-Path -Parent $Path));$Value | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $Path -Encoding UTF8}
 function Move-XonePreviousInstallation($Root){}
-function Initialize-XoneApplication($Root,$InstanceId,[switch]$AllowPendingRestart,[switch]$PreserveStockMode){if(-not $PreserveStockMode){throw 'Setup did not request preservation of stock mode'};Write-XoneJson (Join-Path $Root 'config/devices.local.json') @{Devices=@()};return @{ReconnectRequired=$false}}
+function Assert-XoneSetupIdle($Helper,$Root){}
+function Initialize-XoneApplication($Root,$InstanceId,[switch]$AllowPendingRestart,[switch]$PreserveStockMode,[switch]$RuntimePreflightCompleted){if(-not $PreserveStockMode -or -not $RuntimePreflightCompleted){throw 'Setup did not request preservation of stock mode and the preflight path'};Write-XoneJson (Join-Path $Root 'config/devices.local.json') @{Devices=@()};return @{ReconnectRequired=$false}}
 function Get-XoneUsbipStatus{return @{Ready=$true}}
 function Test-XoneFirmware($Root){return $true}
 function Read-XoneDeviceConfig($Path,[switch]$AllowEmpty){return @{Devices=@()}}

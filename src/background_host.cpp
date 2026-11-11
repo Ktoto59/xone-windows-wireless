@@ -7,6 +7,8 @@
 #include <dbt.h>
 #include <usbiodef.h>
 #include <sddl.h>
+#include <shellapi.h>
+#pragma comment(lib,"shell32.lib")
 #include <filesystem>
 #include <fstream>
 #include <chrono>
@@ -44,6 +46,92 @@ std::wstring quote(std::wstring_view text){
 }
 uint64_t ticks(HANDLE process){FILETIME created{},exit{},kernel{},user{};if(!GetProcessTimes(process,&created,&exit,&kernel,&user))throw std::runtime_error("Cannot identify child process");return (uint64_t(created.dwHighDateTime)<<32|created.dwLowDateTime)+504911232000000000ULL;}
 Json identity(HANDLE process,DWORD pid){return {{"Pid",pid},{"StartTicks",ticks(process)}};}
+
+HANDLE open_setup_process(DWORD pid){
+    const auto handle=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,pid);
+    if(!handle)throw std::runtime_error("Cannot inspect the runtime process: "+xone::win_error(GetLastError()));
+    return handle;
+}
+void check_setup_process(HANDLE process,uint64_t started,const fs::path &expected){
+    wchar_t path[32768]{};DWORD length=32768;
+    if(WaitForSingleObject(process,0)!=WAIT_TIMEOUT || ticks(process)!=started ||
+        !QueryFullProcessImageNameW(process,0,path,&length) || _wcsicmp(path,expected.c_str()))
+        throw std::runtime_error("Runtime process identity changed or cannot be verified. Retry Setup.");
+}
+void setup_stop(const fs::path &host_path,DWORD host_pid,uint64_t host_ticks,DWORD radio_pid,uint64_t radio_ticks){
+    auto runtime_root=host_path.parent_path().parent_path();
+    if(runtime_root.filename()==L"outputs")runtime_root=runtime_root.parent_path();
+    Handle host(open_setup_process(host_pid));
+    check_setup_process(host.value,host_ticks,host_path);
+    xone::RuntimeState memory(runtime_root,false);
+    const auto host_id=identity(host.value,host_pid);
+    if(memory.read(xone::RuntimeState::host,100).value("Process",Json())!=host_id)
+        throw std::runtime_error("Runtime IPC does not belong to the observed host.");
+    const auto runtime=memory.read(xone::RuntimeState::running,100);
+    if(runtime.value("Worker",Json())!=host_id)
+        throw std::runtime_error("Runtime worker identity is missing or ambiguous.");
+    const auto radio_id=runtime.value("Radio",Json());
+    if(radio_pid){
+        Handle radio(open_setup_process(radio_pid));
+        check_setup_process(radio.value,radio_ticks,host_path.parent_path()/L"xone-probe-cpp.exe");
+        if(radio_id!=identity(radio.value,radio_pid))
+            throw std::runtime_error("Runtime IPC does not identify the observed radio.");
+        // Legacy hosts may terminate their radio job if host shutdown times out.
+        // Let the radio finish on its own before requesting host shutdown.
+        memory.request_radio_stop();
+        if(WaitForSingleObject(radio.value,15000)!=WAIT_OBJECT_0)
+            throw std::runtime_error("The radio did not exit after its graceful stop request.");
+        DWORD exit_code=0;
+        if(!GetExitCodeProcess(radio.value,&exit_code) || exit_code!=0)
+            throw std::runtime_error("The radio exited without confirming graceful shutdown.");
+    }else if(!radio_id.is_null() || runtime.value("Running",true)){
+        throw std::runtime_error("A radio is present but its process identity was not verified.");
+    }
+    const auto current=memory.read(xone::RuntimeState::running,100);
+    const auto current_radio=current.value("Radio",Json());
+    if(current.value("Worker",Json())!=host_id || (!current_radio.is_null() && current_radio!=radio_id))
+        throw std::runtime_error("Runtime ownership changed during shutdown. Retry Setup.");
+    check_setup_process(host.value,host_ticks,host_path);
+    memory.request_stop();
+    if(WaitForSingleObject(host.value,35000)!=WAIT_OBJECT_0)
+        throw std::runtime_error("The host did not exit after its graceful stop request.");
+    const auto stopped=memory.read(xone::RuntimeState::host,100);
+    if(stopped.value("Process",Json())!=host_id || stopped.value("Phase",std::string{})!="Stopped" ||
+        !stopped.contains("CleanupErrors") || !stopped["CleanupErrors"].is_array() || !stopped["CleanupErrors"].empty())
+        throw std::runtime_error("The host exited without confirming successful runtime cleanup.");
+}
+
+void setup_check_adapter(){
+    for(const auto &adapter:xone::adapters()){
+        if(_wcsicmp(adapter.service.c_str(),L"WinUSB"))continue;
+        bool opened=false;DWORD error=ERROR_FILE_NOT_FOUND;
+        for(const auto &path:adapter.paths){
+            Handle probe(CreateFileW(path.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OVERLAPPED,nullptr));
+            if(probe.value!=INVALID_HANDLE_VALUE){opened=true;continue;}
+            error=GetLastError();
+            if(error==ERROR_SHARING_VIOLATION || error==ERROR_ACCESS_DENIED)
+                throw std::runtime_error("Cannot verify exclusive WinUSB access for "+xone::utf8(adapter.instance)+": "+xone::win_error(error));
+        }
+        if(!opened)throw std::runtime_error("Cannot check WinUSB ownership for "+xone::utf8(adapter.instance)+": "+xone::win_error(error));
+    }
+}
+
+int setup_command(std::wstring_view command){
+    try{
+        if(command==L"--setup-check-adapter")setup_check_adapter();
+        else{
+            int count=0;auto args=CommandLineToArgvW(GetCommandLineW(),&count);
+            if(!args)throw std::runtime_error("Cannot read setup arguments.");
+            struct FreeArgs {LPWSTR *args;~FreeArgs(){LocalFree(args);}} free_args{args};
+            if(count!=7 || std::wstring_view(args[1])!=L"--setup-stop")
+                throw std::runtime_error("Invalid setup stop arguments.");
+            setup_stop(args[2],std::stoul(args[3]),std::stoull(args[4]),std::stoul(args[5]),std::stoull(args[6]));
+        }
+        return 0;
+    }catch(const std::exception &error){std::cout<<error.what()<<std::endl;return 1;}
+}
+
 struct Child {
     Handle process,job;DWORD pid=0;
     void start(const fs::path &exe,std::wstring arguments,HANDLE output=nullptr){
@@ -261,6 +349,7 @@ public:
     }
 };
 int main_host(std::wstring_view argument){
+    if(argument.starts_with(L"--setup-"))return setup_command(argument);
     wchar_t executable[32768]{};GetModuleFileNameW(nullptr,executable,32768);binary_dir=fs::path(executable).parent_path();root=binary_dir.parent_path();if(root.filename()==L"outputs")root=root.parent_path();
     if(argument==L"--stop" || argument==L"--status"){
         try{
@@ -278,8 +367,10 @@ int main_host(std::wstring_view argument){
             return 0;
         }catch(const std::exception &){if(argument==L"--status"){std::cout<<"{}"<<std::endl;return 0;}return 3;}
     }
-    xone::initialize_diagnostics("host",root/L"work/diagnostics/cpp");
     if(argument==L"--validate-config"){xone::appliance_devices(read(root/L"config/devices.local.json"));return 0;}
+    Handle setup_gate(OpenMutexW(SYNCHRONIZE,FALSE,L"Global\\xone-windows-wireless-setup"));
+    if(setup_gate.value || GetLastError()!=ERROR_FILE_NOT_FOUND)return 1;
+    xone::initialize_diagnostics("host",root/L"work/diagnostics/cpp");
     const auto selected=xone::background_adapter_option(argument);
     uint64_t hash=1469598103934665603ULL;for(auto c:root.wstring()){hash^=static_cast<uint64_t>(std::towlower(c));hash*=1099511628211ULL;}
     const auto name=L"Local\\xone-headless-"+std::to_wstring(hash);Handle mutex(CreateMutexW(nullptr,TRUE,name.c_str()));if(!mutex.value)throw std::runtime_error("Cannot own background session");if(GetLastError()==ERROR_ALREADY_EXISTS)return 0;

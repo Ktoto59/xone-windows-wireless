@@ -26,7 +26,15 @@ Get-ChildItem -LiteralPath (Join-Path $taskStage 'scripts') -Filter '*.ps1' | Fo
     [void][Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$taskTokens,[ref]$taskErrors)
     if($taskErrors.Count){throw ('PowerShell syntax error: '+$_.Name)}
 }
-& $IsccPath '/DInstallerSmokeTest=1' ('/DAppVersion='+$taskManifest.Version) ('/DStageDir='+$taskStage) ('/O'+$taskOutput) (Join-Path $taskRoot 'installer/xone-windows-wireless.iss')
+$taskPreflightFixture=Join-Path $taskOutput 'smoke-preflight.ps1'
+[IO.File]::WriteAllText($taskPreflightFixture,@'
+param($Action,$InstallationRoot,$ResultPath)
+if([IO.File]::Exists((Join-Path $InstallationRoot 'work/preflight.block'))){
+    [IO.File]::WriteAllText($ResultPath+'.error.txt','Synthetic active Preview in a separate directory')
+    exit 1
+}
+'@)
+& $IsccPath '/DInstallerSmokeTest=1' ('/DSmokePreflightScript='+$taskPreflightFixture) ('/DAppVersion='+$taskManifest.Version) ('/DStageDir='+$taskStage) ('/O'+$taskOutput) (Join-Path $taskRoot 'installer/xone-windows-wireless.iss')
 if($LASTEXITCODE -ne 0){throw 'Smoke installer compilation failed'}
 $taskKey='HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{40E8C37A-1A80-41D6-A4BB-0578AD2B7A19}_is1'
 if(Test-Path $taskKey){throw 'A previous smoke installation exists; inspect it before rerunning'}
@@ -66,6 +74,23 @@ function Assert-SmokePrivateFiles {
         }
     }
 }
+$taskPartialFile=Join-Path $taskInstall 'scripts/Setup-Action.ps1'
+$taskMissingFile=Join-Path $taskInstall 'scripts/Repair-XoneRecovery.ps1'
+$taskBlocker=Join-Path $taskInstall 'work/preflight.block'
+$taskRefusalLog=Join-Path $taskOutput 'blocked-upgrade.log'
+[IO.File]::WriteAllText($taskPartialFile,'throw "Previous setup action must never run during preflight"')
+$taskPartialHash=(Get-FileHash -LiteralPath $taskPartialFile).Hash
+[IO.File]::Delete($taskMissingFile)
+[IO.File]::WriteAllText($taskBlocker,'fixture')
+$taskProcess=Start-Process -FilePath $taskInstaller -ArgumentList ('/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /DIR="'+$taskInstall+'" /LOG="'+$taskRefusalLog+'"') -WindowStyle Hidden -PassThru -Wait
+if($taskProcess.ExitCode -ne 7 -or -not (Select-String -LiteralPath $taskRefusalLog -SimpleMatch 'Synthetic active Preview in a separate directory')){
+    throw ('Setup did not report the pre-copy conflict (exit '+$taskProcess.ExitCode+')')
+}
+if((Get-FileHash -LiteralPath $taskPartialFile).Hash -ne $taskPartialHash -or [IO.File]::Exists($taskMissingFile)){
+    throw 'Setup modified the application payload despite preflight refusal'
+}
+Assert-SmokePrivateFiles
+[IO.File]::Delete($taskBlocker)
 $taskCases=@(@{Options='/TASKS="startnow"';Startup='off';StartNow=1},
     @{Options='/TASKS="autostart"';Startup='on';StartNow=0},
     @{Options='/TASKS=""';Startup='off';StartNow=0},
@@ -76,6 +101,10 @@ foreach($taskCase in $taskCases){
     $taskRegistered=Get-ItemProperty -LiteralPath $taskKey
     if($taskRegistered.SmokeStartup -ne $taskCase.Startup -or $taskRegistered.SmokeStartRequested -ne $taskCase.StartNow){throw 'Independent startup options were ignored or lost on upgrade'}
     Assert-SmokePrivateFiles
+}
+foreach($path in @($taskPartialFile,$taskMissingFile)){
+    $relative=$path.Substring($taskInstall.Length+1)
+    if((Get-FileHash -LiteralPath $path).Hash -ne (Get-FileHash -LiteralPath (Join-Path $taskStage $relative)).Hash){throw 'Retry did not repair the partial payload'}
 }
 $taskUninstaller=Join-Path $taskInstall 'unins000.exe'
 $taskProcess=Start-Process -FilePath $taskUninstaller -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -WindowStyle Hidden -PassThru -Wait
@@ -90,4 +119,4 @@ foreach($relative in @('work/driver-backup','work','config')){[IO.Directory]::De
 [IO.Directory]::Delete($taskInstall)
 $taskResult=@{Passed=$true;HardwareHooksExecuted=$false;Version=$taskManifest.Version;PayloadHashesChecked=$taskManifest.Files.Count;InstallPath=$taskInstall;CheckedUtc=[datetime]::UtcNow.ToString('o')}
 $taskResult | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $taskOutput 'result.json')
-Write-Output 'PASS payload hashes/privacy, Installed apps icon, startup/start-now opt-out and remembered upgrade choices, private file preservation, removal; hardware hooks intentionally not executed'
+Write-Output 'PASS payload hashes/privacy, blocked upgrade before file copies, retry over partial payload, startup choices, private file preservation and removal; hardware hooks intentionally not executed'

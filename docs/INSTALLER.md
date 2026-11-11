@@ -29,6 +29,15 @@ Task Scheduler entry targeting the C++ host, with no stored password. Registerin
 that entry does not itself launch the bridge. Start-now without autostart creates
 an on-demand task without a sign-in trigger.
 
+Before replacing files, RC.8 checks for active runtimes in all Windows sessions
+and verifies access to present WinUSB adapter interfaces. It can stop the
+installed host or an external RC.7 Preview through the runtime's own IPC after
+verifying the host and radio identities. The radio must exit before Setup asks
+the host to stop. If the runtime cannot be identified or stopped safely, close
+the instance shown in the error using its own stop control, then run Setup again.
+Setup validates existing recovery data before copying files and retains valid
+pairing data, settings, and original driver backups when retrying an update.
+
 The shipped setup scripts run automatically inside the installation workflow;
 users do not have to execute them separately. Progress text identifies saving
 preferences, preparing the adapter, applying startup settings and starting the

@@ -142,11 +142,12 @@ function Write-XoneRecoveryState([string]$Root,[byte[]]$Expected,$Value){
         Complete-XoneRecoveryReplace $temporary $path $archive
     }finally{if([IO.File]::Exists($temporary)){[IO.File]::Delete($temporary)}}
 }
-function Sync-XoneRecoveryState([string]$Root,[string]$InstanceId,[switch]$Update,[IO.FileStream]$Lease){
+function Sync-XoneRecoveryState([string]$Root,[string]$InstanceId,[switch]$Update,[IO.FileStream]$Lease,[switch]$ReadOnly){
+    if($ReadOnly -and ($Update -or $Lease)){throw 'Read-only recovery validation cannot update or hold a lease.'}
     $path=Join-Path $Root 'work/binding-state.json'
     Assert-XoneRecoveryTree $path
     $ownedLease=$null
-    if(-not $Lease){$ownedLease=[IO.FileStream]::new(($path+'.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)}
+    if(-not $Lease -and -not $ReadOnly){$ownedLease=[IO.FileStream]::new(($path+'.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)}
     try{
         $original=Read-XoneRecoveryBytes $path
         $saved=[Text.Encoding]::UTF8.GetString($original).TrimStart([char]0xfeff) | ConvertFrom-Json
@@ -158,6 +159,9 @@ function Sync-XoneRecoveryState([string]$Root,[string]$InstanceId,[switch]$Updat
         if($device.Service -eq $saved.Service){
             $active=[pscustomobject]@{InfName=$device.InfName}
             Assert-XonePublishedRecoveryPackage $Root $saved (Get-XoneRecoveryInf $active)
+        }
+        if($ReadOnly -and [Convert]::ToBase64String((Read-XoneRecoveryBytes $path)) -cne [Convert]::ToBase64String($original)){
+            throw 'Recovery state changed during preflight. Retry Setup.'
         }
         if($device.Service -eq $saved.Service -and $device.InfName -ne $saved.InfName){
             if(-not $saved.BackupInfSHA256){throw 'OEM renumbering requires the originally recorded INF SHA-256.'}

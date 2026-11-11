@@ -3,6 +3,7 @@
 . (Join-Path $PSScriptRoot 'Device-Config.ps1')
 . (Join-Path $PSScriptRoot 'Stock-Driver.ps1')
 . (Join-Path $PSScriptRoot 'Recovery-State.ps1')
+. (Join-Path $PSScriptRoot 'Setup-Lifecycle.ps1')
 $script:XoneFirmwareHash='48084d9fa53b9bb04358f3bb127b7495dc8f7bb0b3ca1437bd24ef2b6eabdf66'
 $script:XoneFirmwareCabHash='65736a84ff4036645b8f8ec602bed91ab6353019c9cb3233decab9feec0f6f04'
 $script:XoneUsbipHash='38cad6d4432b52d5bb9409d9ad03b72fdffc4ada4cd3a48fbeca1a2752a8518a'
@@ -261,7 +262,11 @@ function Copy-XoneRecovery([string]$OldRoot,[string]$Root,[string]$InstanceId){
     [void](Sync-XoneRecoveryState $Root $InstanceId -Update -Lease $lease)
     }finally{$lease.Dispose()}
 }
-function Initialize-XoneApplication([string]$Root,[string]$InstanceId,[switch]$AllowPendingRestart,[switch]$PreserveStockMode){
+function Initialize-XoneApplication([string]$Root,[string]$InstanceId,[switch]$AllowPendingRestart,[switch]$PreserveStockMode,[switch]$RuntimePreflightCompleted){
+    if($RuntimePreflightCompleted){
+        $script:XoneSetupStage='VerifyRuntimeIdle'
+        Assert-XoneSetupIdle (Join-Path $Root 'outputs/xone-background.exe') $Root
+    }
     $restartMarker=Join-Path $Root 'work/setup-restart-required.json'
     if([IO.File]::Exists($restartMarker)){
         # A completed Windows reboot must not force every later upgrade to reboot.
@@ -278,8 +283,10 @@ function Initialize-XoneApplication([string]$Root,[string]$InstanceId,[switch]$A
     }
     $script:XoneSetupStage='RecoveryValidation'
     if([IO.File]::Exists((Join-Path $Root 'work/binding-state.json')) -or (Get-XoneDeviceService $InstanceId) -eq 'WinUSB'){[void](Assert-XoneRecovery $Root $InstanceId)}
-    $script:XoneSetupStage='StopExistingBridge'
-    Stop-XoneManagedBridge $Root;Assert-XoneRadioIdle
+    if(-not $RuntimePreflightCompleted){
+        $script:XoneSetupStage='StopExistingBridge'
+        Stop-XoneManagedBridge $Root;Assert-XoneRadioIdle
+    }
     Initialize-XonePrerequisites $Root -AllowPendingRestart:$AllowPendingRestart
     $service=Initialize-XoneStockDriver $Root $InstanceId
     $package=Get-XoneAdapterPackage $InstanceId
@@ -309,17 +316,33 @@ function Initialize-XoneApplication([string]$Root,[string]$InstanceId,[switch]$A
     Write-XoneJson (Join-Path $Root 'work/application-setup.json') @{Complete=$true;ReconnectRequired=$reconnect;StockMode=$stockMode;UpdatedUtc=[datetime]::UtcNow.ToString('o')}
     return [pscustomobject]@{ReconnectRequired=$reconnect;StockMode=$stockMode}
 }
-function Move-XonePreviousInstallation([string]$Root){
+function Get-XonePreviousInstallation([string]$Root){
     $preferences=Read-XoneJson (Join-Path $Root 'config/app.local.json')
-    $sid=if($preferences.OwnerSid){[string]$preferences.OwnerSid}else{[Security.Principal.WindowsIdentity]::GetCurrent().User.Value}
-    if($sid -notmatch '^S-1-5-21-\d+-\d+-\d+-\d+$'){throw 'Invalid installation owner.'}
+    $sid=if($preferences){[string]$preferences.OwnerSid}else{[Security.Principal.WindowsIdentity]::GetCurrent().User.Value}
+    if(-not $sid){throw 'Invalid installation owner.'}
+    [void][Security.Principal.SecurityIdentifier]::new($sid)
     $task=Get-ScheduledTask -TaskName ('xone-windows-wireless-'+$sid) -ErrorAction SilentlyContinue
     if(-not $task){return}
     $actions=@($task.Actions)
-    if($actions.Count -ne 1 -or $actions[0].Arguments -or [IO.Path]::GetFileName($actions[0].Execute) -ne 'xone-background.exe'){throw 'The existing startup task is not an owned xone background host.'}
+    if($actions.Count -ne 1 -or -not [IO.Path]::IsPathRooted($actions[0].Execute)){throw 'The existing startup task has an unverified executable.'}
+    $systemPowerShell=Join-Path $env:windir 'System32/WindowsPowerShell/v1.0/powershell.exe'
+    $legacyScript=Join-Path $Root 'scripts/Run-MaintainedBridge.ps1'
+    $legacyArgs='-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File '+(Quote-XonePath $legacyScript)
+    if($actions[0].Execute -eq $systemPowerShell -and $actions[0].Arguments -eq $legacyArgs){return}
     $oldRoot=Split-Path -Parent (Split-Path -Parent $actions[0].Execute)
+    if($actions[0].Arguments -or $actions[0].Execute -ne (Join-Path $oldRoot 'outputs/xone-background.exe')){
+        throw 'The existing startup task is not an owned xone background host.'
+    }
     if([IO.Path]::GetFullPath($oldRoot) -eq [IO.Path]::GetFullPath($Root)){return}
+    if($task.State -eq 'Running'){throw "The startup task for $oldRoot is still running. Wait for it to finish and retry."}
+    return [pscustomobject]@{Root=$oldRoot;Task=$task}
+}
+function Move-XonePreviousInstallation([string]$Root){
+    $previousInstallation=Get-XonePreviousInstallation $Root
+    if(-not $previousInstallation){return}
+    $oldRoot=$previousInstallation.Root
     Assert-XonePanelClosed $oldRoot
+    Assert-XoneRadioIdle
     $oldConfig=Join-Path $oldRoot 'config/devices.local.json';$newConfig=Join-Path $Root 'config/devices.local.json'
     $previous=Read-XoneDeviceConfig $oldConfig -AllowEmpty
     $current=Read-XoneJson $newConfig
@@ -331,15 +354,6 @@ function Move-XonePreviousInstallation([string]$Root){
         [void][IO.Directory]::CreateDirectory((Split-Path -Parent $newConfig))
         Copy-Item -LiteralPath $oldConfig -Destination $newConfig
     }
-    # Never execute scripts/commands from the old installation with setup rights.
-    $oldMemoryHost=Get-XoneMemoryHost $oldRoot
-    if($oldMemoryHost){& $oldMemoryHost --stop | Out-Null}else{
-        foreach($name in @('maintenance.stop','usb-gip.stop')){[IO.File]::WriteAllText((Join-Path $oldRoot ('work/'+$name)),'stop')}
-    }
-    $state=Read-XoneJson (Join-Path $oldRoot 'work/maintenance-status.json');$deadline=[datetime]::UtcNow.AddSeconds(35)
-    while($state -and (Test-XoneProcess $state.Process) -and [datetime]::UtcNow -lt $deadline){Start-Sleep -Milliseconds 200}
-    if($state -and (Test-XoneProcess $state.Process)){throw 'The previous installation did not stop; its recovery data is intact.'}
-    Assert-XoneRadioIdle
     $oldPairing=Join-Path $oldRoot 'config/paired-devices.local.json'
     $newPairing=Join-Path $Root 'config/paired-devices.local.json'
     if([IO.File]::Exists($oldPairing)){
@@ -348,8 +362,7 @@ function Move-XonePreviousInstallation([string]$Root){
             throw 'The previous installation has different pairing data. Keep both files and upgrade in the original directory.'
         }
     }
-    Stop-ScheduledTask -TaskName $task.TaskName -ErrorAction SilentlyContinue
-    Unregister-ScheduledTask -TaskName $task.TaskName -Confirm:$false
+    Unregister-ScheduledTask -TaskName $previousInstallation.Task.TaskName -Confirm:$false
 }
 function Add-XoneApplicationDevice([string]$Root,[string]$InstanceId,[ValidateSet('controller-0b12-usb.json','headset-0b17-usb.json','headset-0b32-usb.json')][string]$Profile){
     $path=Join-Path $Root 'config/devices.local.json'
