@@ -17,11 +17,13 @@ function Get-XoneModeAdapter([string]$Root,[string]$InstanceId=''){
     if($saved -and ($saved.InstanceId -ne $configured -or -not (Test-XoneStockBinding $saved))){
         throw 'Saved driver recovery data does not match this adapter. Keep the recovery files and run Setup again.'
     }
+    if([IO.File]::Exists((Join-Path $Root 'work/binding-state.json')) -and -not $saved){throw 'Unreadable recovery metadata; switching refused.'}
     $selected=Resolve-XoneAdapterInstance $configured
     $service=Get-XoneDeviceService $selected
     $stock=(Get-XoneAdapterPackage $selected).Service
     if($service -notin @('WinUSB',$stock)){throw 'The adapter uses an unexpected driver. Run Setup again.'}
     if($service -eq 'WinUSB' -and -not $saved){throw 'The stock-driver backup is missing. Keep this installation and recover the driver before switching modes.'}
+    if($saved){[void](Sync-XoneRecoveryState $Root $selected)}
     return [pscustomobject]@{InstanceId=$selected;Service=$service;StockService=$stock}
 }
 function Test-XoneModeRestartPending([string]$Root){
@@ -38,6 +40,7 @@ function Set-XoneAdapterMode([string]$Root,[ValidateSet('Bridge','Stock')][strin
     if($adapter.Service -eq $expected){
         $device=Get-PnpDevice -InstanceId $adapter.InstanceId -PresentOnly -ErrorAction Stop
         if($device.Status -ne 'OK'){throw 'The selected adapter is not ready. Reconnect it or restart Windows and retry.'}
+        if([IO.File]::Exists((Join-Path $Root 'work/binding-state.json'))){[void](Assert-XoneRecovery $Root $adapter.InstanceId)}
         return [pscustomobject]@{Changed=$false;ReconnectRequired=$false;RestartRequired=(Test-XoneModeRestartPending $Root)}
     }
     if($Mode -eq 'Bridge'){

@@ -12,7 +12,7 @@ try {
     & (Join-Path $PSScriptRoot 'Switch-WinUSB.ps1') -Mode Restore
     $taskDevice = Get-PnpDevice -InstanceId $taskAdapterId
     $taskService = (Get-PnpDeviceProperty -InstanceId $taskDevice.InstanceId -KeyName DEVPKEY_Device_Service).Data
-    if ($taskDevice.Status -ne 'OK' -or $taskService -ne 'mt7612US') { throw 'Stock driver/status verification failed.' }
+    if ($taskDevice.Status -ne 'OK' -or $taskService -ne (Get-XoneAdapterPackage $taskAdapterId).Service) { throw 'Stock driver/status verification failed.' }
     $taskResult.Success=$true
 } catch { $taskResult.Error="$($_.Exception.Message)"; Write-Warning $taskResult.Error }
 finally {

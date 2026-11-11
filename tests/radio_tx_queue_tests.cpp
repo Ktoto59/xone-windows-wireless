@@ -25,7 +25,9 @@ int main(){try{
         require((sent==std::vector<int>{1,3,2}));
         require(std::all_of(results.begin(),results.end(),[&](const auto &r){return r.finished>=before && r.finished<=RadioTxQueue::Clock::now();}));
         require(std::any_of(results.begin(),results.end(),[](const auto &r){return r.token==2 && r.start_lateness_us>=10000;}));
+        require(std::any_of(results.begin(),results.end(),[&](const auto &r){return r.token==2 && r.started>=before && r.started<=r.finished;}));
         require(std::any_of(results.begin(),results.end(),[](const auto &r){return r.token==4 && r.status==-18 && !r.packets;}));
+        require(std::any_of(results.begin(),results.end(),[](const auto &r){return r.token==4 && r.started==RadioTxQueue::Clock::time_point{};}));
     }
     {
         std::atomic_bool entered=false;
@@ -59,6 +61,27 @@ int main(){try{
         queue.push(work(1));std::vector<RadioTxQueue::Result> result;until([&]{result=queue.poll();return !result.empty();});
         require(result[0].status==-110 && result[0].native_error==121 && result[0].transferred==17);
     }
+#ifndef XONE_DISABLE_AUDIO_TRACE
+    {
+        auto layout=std::make_unique<AudioTraceLayout>();audio_trace_layout=layout.get();
+        {
+            AudioTraceWriter enqueue_observer;
+            RadioTxQueue queue([](std::span<const uint8_t>,std::stop_token,RadioTxQueue::Clock::time_point){
+                require(audio_usb_trace && audio_usb_trace->context.stream==55);audio_trace_usb_submit(17);return UsbTransmitResult{-110,121,17};});
+            auto request=work(99,true);request.trace={55,7,3};request.scheduled_at=RadioTxQueue::Clock::now()-1ms;queue.push(std::move(request),&enqueue_observer);
+            std::vector<RadioTxQueue::Result> result;until([&]{result=queue.poll();return !result.empty();});require(result[0].status==-110);
+        }
+        uint64_t enqueued=0,start=0,submit=0,finish=0;
+        for(const auto &lane:layout->lane)for(uint64_t n=1;n<=lane.ring.published.load();++n){AudioTraceEvent e;require(lane.ring.read(n,e));
+            require(e.stream==55 && e.generation==7 && e.import==3 && e.token==99);
+            if(e.kind==uint64_t(AudioEvent::tx_enqueued))enqueued=e.at_ns;
+            if(e.kind==uint64_t(AudioEvent::tx_start)){start=e.at_ns;require(e.time_a<start && e.time_b>start);}
+            if(e.kind==uint64_t(AudioEvent::usb_submit)){submit=e.at_ns;require(e.count==17);}
+            if(e.kind==uint64_t(AudioEvent::usb_result)){finish=e.at_ns;require(e.status==-110 && e.error==121 && e.transferred==17);}
+        }
+        require(enqueued && enqueued<=start && start<=submit && submit<=finish);audio_trace_layout=nullptr;
+    }
+#endif
     std::cout<<"PASS bounded asynchronous radio TX: real completions, control priority, expiry, cancellation, backpressure, native error and shutdown\n";
     return 0;
 }catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

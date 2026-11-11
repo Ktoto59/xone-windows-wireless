@@ -8,15 +8,15 @@ An experimental C++ bridge for the Xbox Wireless Adapter on Windows 11.
 Connect supported Xbox Wireless Headsets and Series controllers through the
 adapter while Windows uses its existing Xbox GIP and audio drivers.
 
-**Current release: `0.1.0-alpha.6` (pre-release)** — see the [release notes](docs/releases/RELEASE-alpha.6.md).
-**[Download alpha.6 installer for Windows x64](https://github.com/Ktoto59/xone-windows-wireless/releases/download/v0.1.0-alpha.6/xone-windows-wireless-0.1.0-alpha.6-Setup-x64.exe)**
+**Current release: `0.1.0-rc.7`** — see the [release notes](docs/releases/RELEASE-rc.7.md).
+**[Download RC.7 installer for Windows x64](https://github.com/Ktoto59/xone-windows-wireless/releases/download/v0.1.0-rc.7/xone-windows-wireless-0.1.0-rc.7-Setup-x64.exe)**
 | [Installation and removal](docs/INSTALL.md)
 | [Known limitations](docs/LIMITATIONS.md)
 | [Troubleshooting](docs/TROUBLESHOOTING.md)
 | [Architecture diagrams](docs/ARCHITECTURE.md)
 | [Documentation index](docs/README.md)
 
-The [alpha.6 release](https://github.com/Ktoto59/xone-windows-wireless/releases/tag/v0.1.0-alpha.6)
+The [RC.7 release](https://github.com/Ktoto59/xone-windows-wireless/releases/tag/v0.1.0-rc.7)
 includes Setup, runtime/source archives and SHA256 checksums.
 
 ## How it works
@@ -46,18 +46,18 @@ expired audio can be discarded without treating it as a lost radio connection.
 The host manages device lifecycle through shared memory and Windows events.
 See [component, thread and connection diagrams](docs/ARCHITECTURE.md) for details.
 
-## Changes in alpha.6
+## What changed in RC.7
 
-- Asynchronous physical USB transmission, bounded control/media queues and USB
-  session recovery; wake-capable adapter idle policy with reconnect fallback.
-- Runtime status/counters in memory; normal installer builds compile out runtime
-  diagnostic journals. Detailed tracing stays available for development.
-- Radio Wave branding, integrated startup choices and Start menu start/stop
-  shortcuts. Setup remembers startup choices when upgrading.
+P6 is the default. Receiver threads for endpoints `0x84` and `0x85` and the
+Media TX worker use MMCSS Pro Audio at `AVRT_PRIORITY_NORMAL`.
+Session/main runs without MMCSS. Native USB/Core retains its existing scheduling.
+The installer runs P6 directly. For development, an explicit `XONE_AUDIO_PROFILE`
+value from `P0` through `P5` selects another supported profile.
 
-This remains an alpha. Occasional audio micro interruptions and some cold/warm
-reconnect cases still need validation; these changes do not establish a measured
-latency improvement or stock-driver reliability.
+RC.7 carries the audio and USB/IP recovery changes from the hardware-tested P6
+preview, plus verified reconciliation of renumbered Microsoft OEM INFs. Runtime
+counters and bounded local error diagnostics are available. The public runtime
+ships with packet tracing disabled.
 
 ## Supported hardware
 
@@ -88,17 +88,15 @@ simultaneous audio streams.
 5. Choose the desired headset playback/microphone endpoint in Windows or your app.
    A newly connected headset does not change your default audio selection.
 
-Alpha.6 installers offer separate options to start now and at Windows sign-in;
-the older alpha.5.2 installer enables both automatically. Newer Setup can
-replace an older version as the same Windows user, retaining private configuration
-and recovery data. No prior uninstall is required.
+Setup remembers start-now and sign-in startup choices. Upgrade with the same
+Windows account and in the existing installation folder. If P6 Preview is active,
+first use its `Restore-Stable` action. Keep the adapter in its original USB port
+and retain its private configuration and recovery data.
 
-In the development checkout after alpha.6, **Stop xone Wireless** also restores
-the Microsoft adapter driver and pauses automatic bridge startup. **Start xone
-Wireless** selects WinUSB and restores the saved startup choice. Driver changes
-require UAC approval; reconnect/restart instructions are shown when needed. The
-published alpha.6 shortcuts only control the bridge process. See
-[mode switching](docs/INSTALL.md#switch-between-the-bridge-and-the-microsoft-driver).
+**Stop xone Wireless** restores the saved Microsoft driver and pauses startup.
+**Start xone Wireless** selects WinUSB and restores the saved startup choice.
+Driver changes request UAC. Follow any reconnect or restart instructions shown.
+See [the installation and upgrade guide](docs/INSTALL.md).
 
 The invisible host runs in the installing user's session. No Python installation,
 resident PowerShell, tray application or test-signing mode is required. Remove it
@@ -128,7 +126,7 @@ difference between adapter RAM firmware and updating a headset.
 
 ## Development and privacy
 
-`main` is the stable/release channel; `experimental` holds development work.
+RC.7 is built from the tagged `audio-recovery-stock-driver` release commit.
 The installed runtime and background manager are C++. Development uses the
 Python reference with complete source call tracing and a separate anomaly log;
 see [development sessions](docs/DEVELOPMENT.md#development-session).
@@ -140,9 +138,8 @@ See the [repository map](docs/DEVELOPMENT.md#repository-layout) and
 
 The repository and release payloads exclude real device addresses, captured
 serials, user SIDs, local configurations, recordings, packet captures, private
-driver backups and certificates. Development runtime installers bundle verified
-Microsoft stock-driver CABs and their adapter firmware; source archives and Git
-exclude those binaries. Pairing data and recovery state are generated
+driver backups and certificates. Setup downloads verified Microsoft packages
+and adapter RAM firmware when required. Pairing and recovery state are generated
 locally for each installation. Do not upload your complete `work/` or `config/`
 directories; see [privacy notes](docs/PRIVACY.md).
 

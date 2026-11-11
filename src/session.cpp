@@ -375,6 +375,18 @@ void Session::tick(std::chrono::steady_clock::time_point now) {
         stats.last_us=result.last_us;stats.max_us=std::max(stats.max_us,result.max_us);
         stats.max_queue_us=std::max(stats.max_queue_us,result.queue_us);
         stats.max_start_lateness_us=std::max(stats.max_start_lateness_us,result.start_lateness_us);
+        if(result.audio){
+            stats.audio_packets+=result.packets;
+            if(result.queue_us>1000)++stats.audio_queue_over_1ms;
+            if(result.queue_us>4000)++stats.audio_queue_over_4ms;
+            if(result.queue_us>8000)++stats.audio_queue_over_8ms;
+            if(result.started!=RadioTxQueue::Clock::time_point{}){
+                if(stats.last_audio_started!=RadioTxQueue::Clock::time_point{}){
+                    const auto gap=std::chrono::duration_cast<std::chrono::microseconds>(result.started-stats.last_audio_started).count();
+                    ++stats.audio_start_gaps[gap<4000?0:gap<7000?1:gap<=9000?2:gap<=12000?3:gap<=20000?4:gap<=32000?5:6];
+                }stats.last_audio_started=result.started;
+            }
+        }else stats.control_packets+=result.packets;
         if(result.status==-18)++stats.expired;else if(result.status)++stats.failed;
         if(result.status && result.status!=-18){stats.last_error_status=result.status;stats.last_native_error=result.native_error;stats.last_error_bytes=result.transferred;}
         if(raw_output_)raw_output_->complete_at(result.wcid,result.token,result.status,result.finished);
@@ -394,26 +406,32 @@ void Session::tick(std::chrono::steady_clock::time_point now) {
     }
     prioritize_control(requests);
     for(const auto &request:requests){
-        if(request.cancellation.stop_requested()){raw_output_->complete(request.wcid,request.token,-19);continue;}
+        auto rejected=[&](int status,AudioReason reason){
+            if(audio_trace_.enabled() && request.audio && request.trace.stream){AudioTraceEvent e;e.at_ns=audio_trace_ns(std::chrono::steady_clock::now());e.kind=static_cast<uint64_t>(AudioEvent::drop);
+                e.reason=static_cast<uint64_t>(reason);e.token=request.token;e.status=status;audio_trace_.emit(e,request.trace);}
+            raw_output_->complete(request.wcid,request.token,status);
+        };
+        if(request.cancellation.stop_requested()){rejected(-19,AudioReason::cleanup);continue;}
         if(!request.wcid || request.wcid>16 || !clients_[request.wcid-1] || !clients_[request.wcid-1]->output_error.empty() || !raw_output_->target(clients_[request.wcid-1]->address)){
-            raw_output_->complete(request.wcid,request.token,-19);continue;
+            rejected(-19,AudioReason::route);continue;
         }
         std::vector<GipPacket> packets;
-        try{packets=parse_gip(request.data);}catch(const std::exception &){raw_output_->complete(request.wcid,request.token,-71);continue;}
+        try{packets=parse_gip(request.data);}catch(const std::exception &){rejected(-71,AudioReason::layout);continue;}
         const bool invalid_audio=request.audio && (packets.size()!=1 || packets[0].command!=0x60 || packets[0].options!=32 || !packets[0].sequence || packets[0].payload.size()!=1536);
         const bool invalid_data=!request.audio && (request.data.size()>64 || std::any_of(packets.begin(),packets.end(),[](const auto &p){return p.command==0x60;}));
         if(packets.empty() || invalid_audio || invalid_data){
-            raw_output_->complete(request.wcid,request.token,-95);continue;
+            rejected(-95,AudioReason::layout);continue;
         }
         if(request.audio && std::chrono::steady_clock::now()>request.media_deadline){
-            raw_output_->complete(request.wcid,request.token,-18);continue;
+            rejected(-18,AudioReason::age);continue;
         }
         if(tx_queue_){
             auto &client=*clients_[request.wcid-1];RadioTxQueue::Work work{request.wcid,request.token,client.tx_epoch,request.audio,request.media_deadline,{}};
             work.cancellation=request.cancellation;
             work.scheduled_at=request.scheduled_at;
+            work.trace=request.trace;
             for(const auto &p:packets)work.packets.push_back(client.prepare(p,request.audio));
-            if(!tx_queue_->push(std::move(work)))raw_output_->complete(request.wcid,request.token,request.audio?-18:-19);
+            if(!tx_queue_->push(std::move(work),&audio_trace_))rejected(request.audio?-18:-19,AudioReason::queue_full);
         }else{
             for(const auto &p:packets)clients_[request.wcid-1]->transmit(p,request.audio);
             raw_output_->complete(request.wcid,request.token,0);

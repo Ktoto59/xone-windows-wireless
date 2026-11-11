@@ -10,10 +10,19 @@ $adapterId='USB\VID_045E&PID_02FE\TEST'
 $script:recoveryInf=Join-Path $fixture 'installed-oem.inf'
 $script:removedTask=$false
 function Get-XoneRecoveryInf($State){return $script:recoveryInf}
+# Synthetic migration fixture; authentic catalog trust is covered separately.
+function Get-XoneRecoveryPayloadNames($Inf,$Package){return @{'mt7612us_RL.inf'=$true;'mt7612US.cat'=$true;'mt7612US.sys'=$true}}
+function Assert-XoneRecoveryCatalogSignature($Catalog){if([IO.File]::ReadAllText($Catalog) -ne 'fixture binary; never executed'){throw 'Damaged fixture catalog'}}
+function Test-XoneRecoveryCatalogMember($Catalog,$Member){
+    $expected=if($Member.EndsWith('.inf')){'fixture INF'}else{'fixture binary; never executed'}
+    return [IO.File]::ReadAllText($Member) -eq $expected
+}
+function Get-XoneRecoveryDevice($InstanceId){return [pscustomobject]@{InstanceId=$InstanceId;Service='WinUSB';InfName='winusb.inf';Section='WINUSB'}}
 function Get-ScheduledTask {param($TaskName,$ErrorAction) return @{TaskName=$TaskName;Actions=@(@{Execute=(Join-Path $oldRoot 'outputs/xone-background.exe');Arguments=''})}}
 function Stop-ScheduledTask {param($TaskName,$ErrorAction)}
 function Unregister-ScheduledTask {param($TaskName,$Confirm) $script:removedTask=$true}
 function Get-XoneMemoryHost($Root){return $null}
+function Assert-XoneRadioIdle {}
 function Stop-XoneManagedBridge($Root){throw 'Existing bridge should not be stopped when recovery is invalid'}
 function Get-XoneDeviceService($InstanceId){return 'WinUSB'}
 function Get-PnpDevice {param($InstanceId,[switch]$PresentOnly,$ErrorAction) return @{InstanceId=$adapterId;Status='OK'}}
@@ -27,6 +36,9 @@ try{
     Write-XoneJson (Join-Path $oldRoot 'work/binding-state.json') $saved
     $config=@{Version=1;AdapterInstanceId=$adapterId;AutoDetect=$true;BridgeBackend='cpp';Devices=@()}
     Write-XoneJson (Join-Path $oldRoot 'config/devices.local.json') $config
+    $oldPairing=Join-Path $oldRoot 'config/paired-devices.local.json'
+    $newPairing=Join-Path $newRoot 'config/paired-devices.local.json'
+    Write-XoneJson $oldPairing @{Version=1;Devices=@()}
     # A transfer failure must retain the task pointing to the original folder.
     [IO.File]::WriteAllText((Join-Path $oldRoot 'work/driver-backup/mt7612us_RL.inf'),'incorrect INF')
     Reject {Move-XonePreviousInstallation $newRoot} 'Invalid original driver backup migrated'
@@ -34,6 +46,12 @@ try{
     [IO.File]::WriteAllText((Join-Path $oldRoot 'work/driver-backup/mt7612us_RL.inf'),'fixture INF')
     Move-XonePreviousInstallation $newRoot
     Check $script:removedTask 'Successful migration did not release old startup task'
+    Check ((Get-FileHash -LiteralPath $oldPairing).Hash -eq (Get-FileHash -LiteralPath $newPairing).Hash) 'Pairing registry was not preserved'
+    $script:removedTask=$false
+    Write-XoneJson $newPairing @{Version=1;Devices=@();Fixture='conflict'}
+    $conflictHash=(Get-FileHash -LiteralPath $newPairing).Hash
+    Reject {Move-XonePreviousInstallation $newRoot} 'Conflicting pairing accepted'
+    Check (-not $script:removedTask -and (Get-FileHash -LiteralPath $newPairing).Hash -eq $conflictHash) 'Conflicting pairing or original task was lost'
     $copied=Assert-XoneRecovery $newRoot $adapterId
     Check ($copied.UpperFilters.Value[0] -eq 'xboxgip' -and $copied.IdlePower) 'Registry/power snapshots were lost'
     Check ((Read-XoneDeviceConfig (Join-Path $newRoot 'config/devices.local.json') -AllowEmpty).AdapterInstanceId -eq $adapterId) 'Adapter configuration was lost'

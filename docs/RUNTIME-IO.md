@@ -3,7 +3,7 @@
 See the [architecture diagrams](ARCHITECTURE.md#threads-and-traffic) for the
 component map, thread/queue flow and connection sequence.
 
-The alpha.6 native C++ host keeps runtime state in session-local, pagefile-backed
+The native C++ host keeps runtime state in session-local, pagefile-backed
 Windows shared memory. No application state file is created for this mapping.
 Windows may page memory according to its own policy; this is not a promise that
 the OS performs no disk IO.
@@ -56,8 +56,8 @@ metadata stays in RAM during operation and is saved after radio shutdown. Runtim
 state and counters disappear on process exit. Installer/removal results remain
 on disk; legacy Python/debug sessions may explicitly request file captures.
 
-`Build-Installer.ps1` keeps diagnostic journals compiled out by default. Explicit
-development `--status-file`/`--stop-file` remain supported, but the native host
+RC.7 keeps bounded lifecycle and error journals and compiles out packet tracing.
+Explicit development `--status-file`/`--stop-file` remain supported, but the native host
 does not pass them. Legacy installed versions retain their file-based controls;
 the setup helpers select the memory protocol only when the built runtime provides
 its `outputs/runtime-capabilities.json` marker. That marker is static build

@@ -1,4 +1,4 @@
-# C++ bridge: alpha.5 candidate
+# C++ bridge runtime
 
 The runtime consists of `xone-background.exe`, its owned `xone-probe-cpp.exe`
 radio process and the signed upstream USBip client/bus. Python and PowerShell
@@ -26,10 +26,10 @@ silence concealment stops after 128 ms without RF. Expired audio is discarded,
 not replayed as an indefinitely growing backlog. Round-robin radio submission
 keeps devices separate at the shared physical transmitter.
 
-The host respects the user's Windows audio selection. It does not select the
-last connected headset. Losing access to a status file does not remove a device;
-only an explicit disconnect/generation transition permits detaching that slot.
-Status writes run on bounded asynchronous workers, outside PCM/radio processing.
+The host keeps the user's Windows audio selection when another headset connects.
+An explicit disconnect or generation transition lets it detach the affected slot.
+The production host exchanges status through shared memory and Windows events.
+Legacy file writers are available for explicit development sessions.
 Normal radio counters are considered every two seconds (100 ms with `--verbose`).
 Repeated battery, audio-control and ignored GIP messages retain that cadence;
 identification, changed battery/authentication state and audio negotiation

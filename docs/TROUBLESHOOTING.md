@@ -1,4 +1,4 @@
-# Troubleshooting the C++ candidate
+# Troubleshooting xone Wireless
 
 - **Setup says `pnputil.exe` is not recognized:** use alpha.5.2 or newer.
   It fixes WOW64 redirection and runs maintenance in native x64 PowerShell; no
@@ -31,7 +31,7 @@
   failure with the controller/endpoint and power events. See
   [WinUSB read errors](https://learn.microsoft.com/en-us/windows/win32/api/winusb/nf-winusb-winusb_readpipe)
   and [USB ETW capture filters](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/how-to-capture-a-usb-event-trace).
-- **Setup reports another radio session:** stop the bridge from the folder that
+- **Setup reports another host or radio session:** stop the bridge from the folder that
   owns it before retrying. Do not run two hosts against the same adapter.
 - **Setup requests reboot or adapter reconnect:** complete that step before
   pairing. First-time signed USBip installation can restart USB hubs.
@@ -43,16 +43,13 @@ The adapter belongs to WinUSB while this bridge runs. Old devices cannot bypass
 it through the stock wireless driver on the same physical adapter. USBip remains
 in the virtual USB transport; replacing Python with C++ does not remove USBip.
 
-Normal alpha.6 installer builds compile out runtime journals; use an explicit
-development build/session to collect them. Diagnostic C++ builds retain bounded
-JSONL lifecycle/error journals under
+RC.7 keeps bounded JSONL lifecycle and error journals under
 `work/diagnostics/cpp`. `anomalies-*.jsonl` contains errors, audio loss, stalled
 writes and recovery requests; `cpp-*.jsonl` also contains ordinary lifecycle
 events. Records share process-local sequence numbers, UTC/monotonic time, process,
-thread and session. No PCM/authentication buffers are logged. Set
-`XONE_CPP_TRACE=1` before startup for USB/URB metadata and transfer timings;
-`XONE_CPP_LOG_DIR` selects a local capture directory. Normal read timeout 121 is
-only traced at this verbose level, not classified as an error.
+thread and session. The journals omit PCM and authentication buffers. `XONE_CPP_LOG_DIR` selects a local
+journal directory. In a development build, `XONE_CPP_TRACE=1` before startup enables
+USB/URB metadata and timings. RC.7 disables this option.
 
 Each journal rotates at 8 MiB with three backups. Ordinary and anomaly queues
 each hold at most 2048 records. Saturation/I/O failure is reported through

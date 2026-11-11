@@ -9,10 +9,12 @@
 #endif
 #include "runtime_files.hpp"
 #include "runtime_state.hpp"
+#include "audio_trace_ipc.hpp"
 #include "status_schedule.hpp"
 #include "diagnostic_log.hpp"
 #include "radio_idle_power.hpp"
 #include "radio_event_queue.hpp"
+#include "experimental_mmcss.hpp"
 extern "C" {
 #include "mt76/mt76.h"
 }
@@ -309,6 +311,7 @@ public:
         }
         for (const uint8_t pipe : {uint8_t(0x84),uint8_t(0x85)}) {
             threads_.emplace_back([this,pipe](std::stop_token token) {
+                xone::run_receiver_mmcss_worker(pipe,[&] {
                 try {
                     while (!token.stop_requested() && !interrupted) {
                         auto bytes=usb_.read(pipe,token);
@@ -332,6 +335,7 @@ public:
                     xone::diagnostic("receiver_failed",{{"endpoint",pipe},{"error",e.what()}},true);
                     std::lock_guard lock(mutex_); if (error_.empty()) error_=e.what();
                 }
+                });
             });
         }
     }
@@ -351,6 +355,14 @@ void check_mt76(int result,usb_device &usb,const char *operation) {
     if (result || usb.sticky_error) throw std::runtime_error(std::string(operation)+" failed: " + std::to_string(usb.sticky_error ? usb.sticky_error : result));
 }
 int radio_test(const Options &opt,bool controller=false,bool run=false) {
+    std::unique_ptr<xone::AudioTraceMapping> audio_trace;
+#ifndef XONE_DISABLE_AUDIO_TRACE
+    wchar_t trace_enabled[2]{};
+    if(!opt.runtime_root.empty() && GetEnvironmentVariableW(L"XONE_AUDIO_TRACE",trace_enabled,2)==1 && trace_enabled[0]==L'1'){
+        try{audio_trace=std::make_unique<xone::AudioTraceMapping>(opt.runtime_root,true);xone::audio_trace_layout=audio_trace->get();}
+        catch(const std::exception &e){std::cerr<<"Audio trace disabled: "<<e.what()<<'\n';}
+    }
+#endif
     std::shared_ptr<xone::RuntimeState> memory;
     if(!opt.runtime_root.empty())memory=std::make_shared<xone::RuntimeState>(opt.runtime_root,false);
     std::unique_ptr<xone::RawGipOutput> raw_output;
@@ -407,6 +419,8 @@ int radio_test(const Options &opt,bool controller=false,bool run=false) {
         if(run && native_output)audio_output=std::make_unique<xone::NativeAudioOutput>();
         xone::RadioTxQueue::Sender sender;
         if(run && opt.native_usb && raw_output)sender=[&usb](std::span<const uint8_t> packet,std::stop_token stop,std::chrono::steady_clock::time_point deadline){return usb.write_async(packet,stop,deadline);};
+        const xone::ScopedExperimentalMmcss<> scheduling(xone::MmcssRole::session,
+            run && opt.native_usb && raw_output?xone::experimental_mmcss_mode():xone::MmcssMode::off);
         xone::Session session(mt,output.get(),!run || opt.verbose,audio_output.get(),raw_output.get(),std::move(sender));
         std::unique_ptr<xone::RadioIdlePower> idle_power;
         if(run && !opt.no_idle_power && usb.prepare_idle_power(adapter)){
@@ -458,6 +472,9 @@ int radio_test(const Options &opt,bool controller=false,bool run=false) {
                     <<",\"OutputRecovering\":"<<c.output_recovering<<",\"OutputRecoveryAttempt\":"<<c.output_recovery_attempt<<",\"OutputError\":"<<xone::Json(c.output_error).dump();
                 json<<",\"UsbTx\":{\"Packets\":"<<c.usb_tx.packets<<",\"Over8ms\":"<<c.usb_tx.over_8ms
                     <<",\"MaxUs\":"<<c.usb_tx.max_us<<",\"LastUs\":"<<c.usb_tx.last_us<<",\"MaxQueueWaitUs\":"<<c.usb_tx.max_queue_us<<",\"MaxStartLatenessUs\":"<<c.usb_tx.max_start_lateness_us<<",\"Expired\":"<<c.usb_tx.expired<<",\"Failed\":"<<c.usb_tx.failed
+                    <<",\"AudioPackets\":"<<c.usb_tx.audio_packets<<",\"ControlPackets\":"<<c.usb_tx.control_packets
+                    <<",\"AudioQueueOver1ms\":"<<c.usb_tx.audio_queue_over_1ms<<",\"AudioQueueOver4ms\":"<<c.usb_tx.audio_queue_over_4ms<<",\"AudioQueueOver8ms\":"<<c.usb_tx.audio_queue_over_8ms
+                    <<",\"AudioStartGapBuckets\":"<<xone::Json(c.usb_tx.audio_start_gaps).dump()
                     <<",\"LastErrorStatus\":"<<c.usb_tx.last_error_status<<",\"LastNativeError\":"<<c.usb_tx.last_native_error<<",\"LastErrorBytes\":"<<c.usb_tx.last_error_bytes<<"},\"Audio\":";
                 if(c.audio){json<<"{\"Stage\":\""<<c.audio->stage<<"\",\"InputRate\":"<<c.audio->input_rate<<",\"OutputRate\":"<<c.audio->output_rate<<",\"InputChannels\":"<<unsigned(c.audio->input_channels)<<",\"OutputChannels\":"<<unsigned(c.audio->output_channels)<<",\"ReceivedPackets\":"<<c.audio->received_packets<<",\"SilencePackets\":"<<c.audio->silence_packets<<",\"PlaybackPackets\":"<<c.audio->playback_packets<<",\"CapturePackets\":"<<c.audio->capture_packets<<",\"WindowsEndpoint\":"<<(!c.audio->endpoints.render.empty() && !c.audio->endpoints.capture.empty())<<",\"SyntheticGamepadParent\":"<<c.audio->synthetic_parent<<",\"RenderId\":\""<<c.audio->endpoints.render<<"\",\"CaptureId\":\""<<c.audio->endpoints.capture<<"\"}";}
                 else json<<"null";
@@ -527,6 +544,7 @@ int radio_test(const Options &opt,bool controller=false,bool run=false) {
 }
 int wmain(int argc,wchar_t **argv) {
     xone::initialize_diagnostics("radio");
+    xone::journal_audio_profile_config();
     std::cout.setf(std::ios::unitbuf);
     SetUnhandledExceptionFilter(xone_crash_trace);
     SetConsoleOutputCP(CP_UTF8);

@@ -6,15 +6,20 @@
 namespace xone::usbip {
 namespace {
 struct Packet {GipPacket decoded;Bytes wire;};
-std::vector<Packet> packets(std::span<const uint8_t> data){
-    if(data.empty())throw Error("Empty GIP transfer");std::vector<Packet> result;
+template<class Visitor> void visit_packets(std::span<const uint8_t> data,Visitor visit){
+    if(data.empty())throw Error("Empty GIP transfer");
     size_t at=0;
     auto integer=[&]{uint32_t n=0;for(unsigned i=0;i<4;++i){if(at==data.size())throw Error("Short GIP integer");const auto b=data[at++];n|=uint32_t(b&127)<<(7*i);if(!(b&128))return n;}throw Error("Oversized GIP integer");};
     while(at<data.size()){
         const auto start=at;if(data.size()-at<4)throw Error("Short GIP header");GipPacket p{data[at],data[at+1],data[at+2],0,{}};at+=3;
         const auto size=integer();if(p.options&128)p.chunk_offset=integer();if(size>data.size()-at)throw Error("Short GIP body");
-        p.payload.assign(data.begin()+at,data.begin()+at+size);at+=size;result.push_back({std::move(p),{data.begin()+start,data.begin()+at}});
-    }return result;
+        const auto payload=data.subspan(at,size);at+=size;visit(p,payload,data.subspan(start,at-start));
+    }
+}
+std::vector<Packet> packets(std::span<const uint8_t> data){
+    std::vector<Packet> result;
+    visit_packets(data,[&](GipPacket p,auto payload,auto wire){p.payload.assign(payload.begin(),payload.end());result.push_back({std::move(p),{wire.begin(),wire.end()}});});
+    return result;
 }
 uint8_t sequence(uint8_t &value){const auto result=value;value=value==255?1:static_cast<uint8_t>(value+1);return result;}
 Completion accepted(const Request &r){Completion c;c.frame=r.frame;for(const auto &p:r.iso){c.iso.push_back({p.offset,p.length,p.length,0});c.actual+=p.length;}return c;}
@@ -35,6 +40,48 @@ std::vector<Bytes> interrupt_packets(std::span<const uint8_t> data){
     }return result;
 }
 Core::Core(const Profile &p,bool audio):profile_(p),audio_(audio),connector_(device_connector(p.pid)){pcm_.reserve(32);}
+void Core::trace_received(const Pending &p,Clock::time_point now){
+    if(!trace_.enabled())return;
+    AudioTraceEvent e;e.at_ns=audio_trace_ns(now);e.kind=uint64_t(AudioEvent::receive);e.urb=p.request.seq;
+    e.count=p.source_count;e.frames[0]=p.trace_first;e.depth=render_wait_.size();e.time_a=audio_trace_ns(now);e.time_b=audio_trace_ns(p.media_deadline);
+    e.value_a=p.trace_urb_ordinal;e.value_b=static_cast<uint32_t>(p.request.frame);trace_.emit(e,trace_context());
+    e.kind=uint64_t(AudioEvent::source);e.time_a=static_cast<uint32_t>(p.request.frame);e.time_b=p.request.flags;e.value_b=p.trace_urb_ordinal;
+    for(size_t at=0;at<p.source_count;at+=8){e.count=std::min(size_t(8),p.source_count-at);e.value_a=p.trace_first+at;e.frames.fill(0);
+        for(size_t i=0;i<e.count;++i){const auto &source=p.sources[at+i];e.frames[i]=uint64_t(source.gip_sequence)|(uint64_t(source.slot)<<8)|(uint64_t(at+i)<<16);}
+        trace_.emit(e,trace_context());}
+}
+void Core::trace_rejected(const Request &r,int status,Clock::time_point now){
+    if(!trace_.enabled() || !audio_ || r.command!=1 || r.direction || !r.ep || r.iso.empty())return;
+    // Rejection-only observation. Count recognizable complete PCM frames without
+    // allocations/exceptions, changing validation, or moving the admission check.
+    uint64_t count=0;const auto ordinal=++trace_next_urb_;const auto first_candidate=trace_next_frame_+1;
+    AudioTraceEvent source;source.at_ns=audio_trace_ns(now);source.kind=uint64_t(AudioEvent::source);source.urb=r.seq;
+    source.time_a=static_cast<uint32_t>(r.frame);source.time_b=r.flags;source.value_b=ordinal;source.value_a=first_candidate;
+    for(size_t slot_index=0;slot_index<r.iso.size();++slot_index){const auto &slot=r.iso[slot_index];
+        if(slot.offset>r.data.size() || slot.length>r.data.size()-slot.offset)break;
+        const auto bytes=std::span<const uint8_t>(r.data).subspan(slot.offset,slot.length);size_t at=0;
+        while(bytes.size()-at>=4){const auto command=bytes[at],options=bytes[at+1],sequence=bytes[at+2];at+=3;uint32_t length=0;bool complete=false;
+            for(unsigned n=0;n<4 && at<bytes.size();++n){const auto b=bytes[at++];length|=uint32_t(b&127)<<(7*n);if(!(b&128)){complete=true;break;}}
+            if(!complete || command!=0x60 || options!=32 || length!=192 || length>bytes.size()-at)break;
+            source.frames[source.count++]=uint64_t(sequence)|(uint64_t(slot_index)<<8)|(count<<16);
+            ++count;at+=length;
+            if(source.count==8){trace_.emit(source,trace_context());source.value_a+=8;source.count=0;source.frames.fill(0);}
+        }
+    }
+    if(source.count)trace_.emit(source,trace_context());
+    const auto reason=status==-12?AudioReason::capacity:status==-19?AudioReason::route:AudioReason::layout;
+    const auto first=count?trace_next_frame_+1:0;trace_next_frame_+=count;
+    if(count){AudioTraceEvent e;e.at_ns=audio_trace_ns(now);e.kind=uint64_t(AudioEvent::receive);e.urb=r.seq;e.frames[0]=first;e.count=count;
+        e.time_a=audio_trace_ns(now);e.time_b=audio_trace_ns(now+connector_.render_age);e.value_a=ordinal;e.value_b=static_cast<uint32_t>(r.frame);trace_.emit(e,trace_context());}
+    trace_range(AudioEvent::drop,reason,now,r.seq,0,first,count,now,now+connector_.render_age);
+}
+void Core::trace_range(AudioEvent kind,AudioReason reason,Clock::time_point now,uint32_t seq,uint32_t token,
+    uint64_t first,uint64_t count,Clock::time_point source,Clock::time_point deadline){
+    if(!trace_.enabled())return;
+    AudioTraceEvent e;e.at_ns=audio_trace_ns(now);e.kind=static_cast<uint64_t>(kind);e.reason=static_cast<uint64_t>(reason);
+    e.urb=seq;e.token=token;e.count=count;e.frames[0]=first;e.depth=render_wait_.size();
+    e.time_a=audio_trace_ns(source);e.time_b=audio_trace_ns(deadline);trace_.emit(e,trace_context());
+}
 bool Core::clock_active(Clock::time_point now)const{return connector_.independent_clock && stats_.layout && radio_last_!=Clock::time_point{} && now-radio_last_<=std::chrono::milliseconds(128);}
 bool Core::render_clock_active(Clock::time_point now)const{
     if(connector_.independent_clock)return clock_active(now);
@@ -46,9 +93,12 @@ bool Core::render_clock_active(Clock::time_point now)const{
 }
 void Core::trim_render(Clock::time_point now){
     const auto before=pcm_.size();
-    std::erase_if(pcm_,[&](const auto &frame){return now>=frame.expires;});
+    std::erase_if(pcm_,[&](const auto &frame){const bool expired=now>=frame.expires;
+        if(expired)trace_range(AudioEvent::drop,AudioReason::age,now,frame.owner.value_or(0),0,frame.trace_id,1,frame.expires-connector_.render_age,frame.expires);
+        return expired;});
     stats_.render_dropped_frames+=before-pcm_.size();
     stats_.render_pcm_expired+=before-pcm_.size();
+    stats_.pcm_discarded+=before-pcm_.size();stats_.pcm_pending-=before-pcm_.size();
 }
 void Core::trim_capture(Clock::time_point now){
     while(!capture_.empty() && (capture_.size()>32 || now-capture_times_.front()>std::chrono::milliseconds(32))){capture_.pop_front();capture_times_.pop_front();++stats_.dropped;}
@@ -64,7 +114,11 @@ void Core::report_media_drops(Clock::time_point now){
         reported_render_expired_=stats_.render_expired;render_reported_at_=now;++stats_.render_expiry_reports;
     }
 }
-void Core::clear_audio(){pcm_.clear();capture_.clear();capture_times_.clear();stats_.layout=false;credits_=0;capture_deadline_={};render_deadline_={};radio_last_={};render_timing_.clear();bad_audio_streak_=0;}
+void Core::clear_audio(){
+    headset_render_timing_.clear();
+    if(trace_.enabled()){const auto now=Clock::now();for(const auto &frame:pcm_)trace_range(AudioEvent::drop,AudioReason::cleanup,now,frame.owner.value_or(0),0,frame.trace_id,1,frame.expires-connector_.render_age,frame.expires);
+        trace_order_.begin(trace_next_frame_);}
+    stats_.pcm_discarded+=pcm_.size();stats_.pcm_pending-=pcm_.size();pcm_.clear();capture_.clear();capture_times_.clear();stats_.layout=false;credits_=0;capture_deadline_={};render_deadline_={};radio_last_={};render_last_enqueued_={};stats_.pcm_last_enqueued=stats_.pcm_received;render_timing_.clear();bad_audio_streak_=0;}
 void Core::reset(){
     while(!pending_.empty())fail(pending_.begin()->first,-19);
     tokens_.clear();irq_.clear();irq_wait_.clear();capture_wait_.clear();render_wait_.clear();outbound_.clear();clear_audio();
@@ -82,24 +136,43 @@ void Core::imported(){
     imported_once_=true;++stats_.usb_imports;
     initialization_={};
     control_=std::make_unique<Control>(profile_);stats_.recovery_required=false;
+    if(trace_.enabled())trace_range(AudioEvent::lifecycle,AudioReason::import,Clock::now(),0,0,0,0);
     diagnostic("usb_session_initialized",{{"wcid",stats_.wcid},{"imports",stats_.usb_imports},{"announce_replays",stats_.announce_replays}});
 }
-void Core::detached(){for(auto &[seq,p]:pending_){(void)seq;p.cancellation.request_stop();}pending_.clear();tokens_.clear();irq_wait_.clear();capture_wait_.clear();render_wait_.clear();outbound_.clear();replies_.clear();control_.reset();clear_audio();}
-bool Core::cancel(uint32_t seq){
+void Core::detached(){if(trace_.enabled())trace_range(AudioEvent::lifecycle,AudioReason::detach,Clock::now(),0,0,0,0);while(!pending_.empty())cancel(pending_.begin()->first);tokens_.clear();irq_wait_.clear();capture_wait_.clear();render_wait_.clear();outbound_.clear();replies_.clear();control_.reset();clear_audio();}
+bool Core::cancel(uint32_t seq,bool unlink){
     const auto it=pending_.find(seq);if(it==pending_.end())return false;
     it->second.cancellation.request_stop();
     if(it->second.token){tokens_.erase(it->second.token);std::erase_if(outbound_,[&](const auto &tx){return tx.token==it->second.token;});}
-    if(it->second.kind==Kind::render && it->second.staged)
-        std::erase_if(pcm_,[&](const auto &frame){return frame.owner==seq;});
+    if(it->second.kind==Kind::render){
+        const auto &p=it->second;
+        if(trace_.enabled()){
+            const auto now=Clock::now();const auto reason=unlink?AudioReason::unlink:p.trace_reason;
+            if(!p.staged)trace_range(AudioEvent::drop,reason,now,seq,p.token,p.trace_first,p.source_count,p.media_deadline-connector_.render_age,p.media_deadline);
+            else for(const auto &frame:pcm_)if(frame.owner==seq)trace_range(AudioEvent::drop,reason,now,seq,p.token,frame.trace_id,1,frame.expires-connector_.render_age,frame.expires);
+            if(p.in_flight){AudioTraceEvent e;e.at_ns=audio_trace_ns(now);e.kind=static_cast<uint64_t>(AudioEvent::drop);e.reason=static_cast<uint64_t>(AudioReason::uncertain);
+                e.urb=seq;e.token=p.token;e.count=p.in_flight;e.frames=p.trace_flight;e.time_b=audio_trace_ns(p.media_deadline);trace_.emit(e,trace_context());}
+        }
+        size_t discarded=p.staged?0:p.source_count;
+        if(p.staged){const auto before=pcm_.size();std::erase_if(pcm_,[&](const auto &frame){return frame.owner==seq;});discarded=before-pcm_.size();}
+        stats_.pcm_discarded+=discarded;stats_.pcm_pending-=discarded+p.in_flight;
+        if(unlink)stats_.pcm_cancelled+=discarded;
+        // A cancelled active write may already have reached the adapter. Its
+        // callback is invalidated: never claim either delivery or definite loss.
+        stats_.pcm_uncertain+=p.in_flight;
+    }
     pending_.erase(it);std::erase(irq_wait_,seq);std::erase(capture_wait_,seq);std::erase(render_wait_,seq);return true;
 }
 void Core::finish(uint32_t seq,Completion result){
     const auto it=pending_.find(seq);if(it==pending_.end())return;
     replies_.push_back(completion(it->second.request,result));cancel(seq);
 }
-void Core::fail(uint32_t seq,int32_t status){const auto it=pending_.find(seq);if(it!=pending_.end())finish(seq,failed(it->second.request,status));}
+void Core::fail(uint32_t seq,int32_t status){const auto it=pending_.find(seq);if(it!=pending_.end()){
+    it->second.trace_reason=status==-12?AudioReason::capacity:status==-95 || status==-71?AudioReason::layout:status==-108?AudioReason::reconfigure:AudioReason::transport;
+    finish(seq,failed(it->second.request,status));}}
 void Core::expire_render(uint32_t seq,Clock::time_point now){
     const auto it=pending_.find(seq);if(it==pending_.end())return;
+    it->second.trace_reason=AudioReason::age;
     auto result=render_result(it->second,true);
     if(!it->second.media_lost && std::any_of(result.iso.begin(),result.iso.end(),[](const auto &slot){return slot.status!=0;})){
         ++stats_.render_expired;++stats_.render_expired_before_tx;
@@ -125,9 +198,10 @@ void Core::bad_audio(Clock::time_point now){
     // Sustained bad layout requests USB/audio reinitialization only, at most
     // once per ten seconds. Preserve this cooldown across recover_usb/reset.
     if(last_audio_resync_ && now-*last_audio_resync_<std::chrono::seconds(10))return;
-    ++stats_.audio_resyncs;recover_usb("malformed-audio");last_audio_resync_=now;
+    ++stats_.audio_resyncs;trace_range(AudioEvent::lifecycle,AudioReason::resync,now,0,0,0,0);recover_usb("malformed-audio");last_audio_resync_=now;
 }
 void Core::recover_usb(const char *reason){
+    if(trace_.enabled())trace_range(AudioEvent::lifecycle,AudioReason::recovery,Clock::now(),0,0,0,0);
     const auto wcid=stats_.wcid;auto announce=announce_;const auto was_imported=imported_once_;
     reset();announce_=std::move(announce);imported_once_=was_imported;stats_.wcid=wcid;stats_.recovery_required=wcid!=0;
     diagnostic(std::string_view(reason).starts_with("control")?"usb_recovery_required":"audio_recovery_required",{{"wcid",wcid},{"generation",stats_.generation},{"reason",reason}},true);
@@ -141,8 +215,8 @@ uint32_t Core::transmit(uint32_t seq,Bytes data,bool audio,Clock::time_point now
 void Core::submit(Request r,Clock::time_point now){
     if(diagnostic_verbose)diagnostic("urb_submit",{{"seq",r.seq},{"ep",r.ep},{"direction",r.direction},{"length",r.length},{"pending",pending_.size()}});
     if(!control_)throw Error("URB before USB import");if(pending_.contains(r.seq))throw Error("Duplicate active URB sequence");
-    if(r.command==2){const bool cancelled=cancel(r.unlink_target);replies_.push_back(unlinked(r.seq,cancelled));pump(now);return;}
-    auto reject=[&](int32_t status){replies_.push_back(completion(r,failed(r,status)));};
+    if(r.command==2){const bool cancelled=cancel(r.unlink_target,true);replies_.push_back(unlinked(r.seq,cancelled));pump(now);return;}
+    auto reject=[&](int32_t status){trace_rejected(r,status,now);replies_.push_back(completion(r,failed(r,status)));};
     if(!r.ep){
         try{
             auto data=control_->submit(r);Completion c;c.actual=static_cast<uint32_t>(data.size());c.data=std::move(data);replies_.push_back(completion(r,c));
@@ -188,10 +262,25 @@ void Core::submit(Request r,Clock::time_point now){
         Pending p{std::move(r),kind,false,0,now+std::chrono::seconds(5),now+connector_.render_age};pending_.emplace(seq,std::move(p));transmit(seq,std::move(forwarded),false,now);return;
     }
     Pending p{std::move(r),kind,false,0,now+std::chrono::seconds(5),now+connector_.render_age};pending_.emplace(seq,std::move(p));
+    if(kind==Kind::render){
+        auto &render=pending_.at(seq);const auto &request=render.request;
+        // Parse once without copying PCM. Retain offsets into the already owned
+        // URB until staging; the accumulator keeps its existing 32-frame bound.
+        try{for(size_t i=0;i<request.iso.size();++i){const auto &slot=request.iso[i];
+            visit_packets(std::span<const uint8_t>(request.data).subspan(slot.offset,slot.length),[&](const auto &g,auto payload,auto){
+                if(g.command!=0x60 || g.options!=32 || payload.size()!=192)throw Stall("Unsupported render PCM");
+                if(render.source_count>=32)throw std::length_error("Render accumulator limit");
+                render.sources[render.source_count++]={static_cast<uint32_t>(payload.data()-request.data.data()),static_cast<uint8_t>(i),g.sequence};++render.slot_frames[i];
+            });
+        }}catch(const Stall &){trace_rejected(request,-95,now);render.source_count=0;fail(seq,-95);return;}catch(const Error &){trace_rejected(request,-71,now);render.source_count=0;fail(seq,-71);return;}catch(const std::length_error &){trace_rejected(request,-12,now);render.source_count=0;fail(seq,-12);return;}
+        render.first_frame=stats_.pcm_received+1;stats_.pcm_received+=render.source_count;stats_.pcm_pending+=render.source_count;
+        if(trace_.enabled()){render.trace_first=trace_next_frame_+1;trace_next_frame_+=render.source_count;render.trace_urb_ordinal=++trace_next_urb_;}
+    }
     switch(kind){
     case Kind::irq_in:irq_wait_.push_back(seq);break;
     case Kind::capture:capture_wait_.push_back(seq);break;
-    case Kind::render:render_wait_.push_back(seq);stats_.render_pending_high_water=std::max(stats_.render_pending_high_water,render_wait_.size());break;
+    case Kind::render:render_wait_.push_back(seq);stats_.render_pending_high_water=std::max(stats_.render_pending_high_water,render_wait_.size());
+        trace_received(pending_.at(seq),now);break;
     case Kind::irq_out:transmit(seq,pending_.at(seq).request.data,false,now);break;
     }pump(now);
 }
@@ -219,25 +308,21 @@ void Core::pump(Clock::time_point now){
         auto &p=pending_.at(*seq);const auto &r=p.request;if(p.token)break;
         if(now>=p.media_deadline){expire_render(*seq,now);continue;}
         if(!p.staged){
-            if(!stats_.layout){fail(*seq,-95);continue;}Bytes incoming;std::vector<size_t> slots;
-            incoming.reserve(r.iso.size()*192);slots.reserve(r.iso.size());
-            try{for(size_t i=0;i<r.iso.size();++i)for(const auto &frame:packets(std::span<const uint8_t>(r.data).subspan(r.iso[i].offset,r.iso[i].length))){
-                const auto &g=frame.decoded;if(g.command!=0x60 || g.options!=32 || g.payload.size()!=192)throw Stall("Unsupported render PCM");incoming.insert(incoming.end(),g.payload.begin(),g.payload.end());slots.push_back(i);
-            }}catch(const Stall &){fail(*seq,-95);continue;}catch(const Error &){fail(*seq,-71);continue;}
-            if(pcm_.size()+incoming.size()/192>32){fail(*seq,-12);continue;}
-            for(size_t at=0;at<incoming.size();at+=192){
-                RenderFrame frame{{},p.media_deadline,*seq,slots[at/192]};
-                std::copy_n(incoming.begin()+at,192,frame.data.begin());pcm_.push_back(std::move(frame));
-                ++p.slot_frames[slots[at/192]];
+            if(!stats_.layout){fail(*seq,-95);continue;}
+            if(pcm_.size()+p.source_count>32){fail(*seq,-12);continue;}
+            for(size_t i=0;i<p.source_count;++i){const auto &source=p.sources[i];
+                RenderFrame frame{{},p.media_deadline,*seq,source.slot,p.first_frame+i,p.trace_first+i};
+                std::copy_n(r.data.begin()+source.offset,192,frame.data.begin());pcm_.push_back(std::move(frame));
             }
             stats_.render_high_water=std::max(stats_.render_high_water,pcm_.size());p.staged=true;
+            trace_range(AudioEvent::stage,AudioReason::none,now,*seq,0,p.trace_first,p.source_count,p.media_deadline-connector_.render_age,p.media_deadline);
         }
         if(pcm_.size()<8){
             // These short fragments are accepted into the bounded aggregate.
             // Disown them before USB/IP can reuse this completed sequence ID.
             for(auto &frame:pcm_)if(frame.owner==*seq)frame.owner.reset();
             auto result=render_result(p,false);
-            p.staged=false;finish(*seq,std::move(result));continue;
+            finish(*seq,std::move(result));continue;
         }
         if(now<render_deadline_)break;
         if(connector_.independent_clock){if(!render_clock_active(now))break;}
@@ -248,7 +333,7 @@ void Core::pump(Clock::time_point now){
         }
         // Re-anchor after a stall, rather than replaying missed timer slots in
         // a burst when asynchronous completions arrive at the same timestamp.
-        const auto period=connector_.independent_clock?std::chrono::nanoseconds(std::chrono::milliseconds(8)):render_timing_.period();
+        const auto period=render_period();
         const auto scheduled_at=render_deadline_==Clock::time_point{}?now:render_deadline_;
         if(render_deadline_!=Clock::time_point{} && now>render_deadline_)
             stats_.max_render_lateness_us=std::max(stats_.max_render_lateness_us,static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(now-render_deadline_).count()));
@@ -257,20 +342,41 @@ void Core::pump(Clock::time_point now){
         else render_deadline_+=period;
         Bytes wire{0x60,32,sequence(render_sequence_),0x80,0x8c,0};
         auto media_deadline=p.media_deadline;
+        std::optional<AudioTraceEvent> trace_send;
+        if(trace_.enabled()){trace_send.emplace();trace_send->at_ns=audio_trace_ns(now);trace_send->kind=static_cast<uint64_t>(AudioEvent::send);trace_send->urb=*seq;trace_send->count=8;
+            trace_send->depth=render_wait_.size();trace_send->time_a=audio_trace_ns(scheduled_at);trace_send->value_b=audio_trace_ns(now)-audio_trace_ns(p.media_deadline-connector_.render_age);}
         p.sending_slots=0;p.sending_frames.fill(0);
-        for(unsigned i=0;i<8;++i){const auto &frame=pcm_[i];if(frame.owner==*seq){p.sending_slots|=uint32_t(1)<<frame.slot;++p.sending_frames[frame.slot];}media_deadline=std::min(media_deadline,frame.expires);wire.insert(wire.end(),frame.data.begin(),frame.data.end());}
+        for(unsigned i=0;i<8;++i){const auto &frame=pcm_[i];if(frame.owner==*seq){p.sending_slots|=uint32_t(1)<<frame.slot;++p.sending_frames[frame.slot];}media_deadline=std::min(media_deadline,frame.expires);wire.insert(wire.end(),frame.data.begin(),frame.data.end());
+            if(frame.id<=stats_.pcm_last_enqueued)++stats_.pcm_order_errors;
+            else stats_.pcm_gap_frames+=frame.id-stats_.pcm_last_enqueued-1;
+            stats_.pcm_last_enqueued=frame.id;
+            if(trace_.enabled()){
+                trace_send->frames[i]=frame.trace_id;p.trace_flight[i]=frame.trace_id;
+                const auto previous=trace_order_.last;const auto anomaly=trace_order_.observe(frame.trace_id);
+                if(anomaly!=AudioReason::none){AudioTraceEvent e;e.at_ns=audio_trace_ns(now);e.kind=static_cast<uint64_t>(AudioEvent::anomaly);e.reason=static_cast<uint64_t>(anomaly);
+                    e.urb=*seq;e.frames[0]=frame.trace_id;e.value_a=previous;e.value_b=trace_order_.unresolved;trace_.emit(e,trace_context());}
+            }
+        }
+        stats_.pcm_enqueued+=8;p.in_flight=8;
+        if(render_last_enqueued_!=Clock::time_point{}){
+            const auto gap=std::chrono::duration_cast<std::chrono::microseconds>(now-render_last_enqueued_).count();
+            ++stats_.render_send_gaps[gap<4000?0:gap<7000?1:gap<=9000?2:gap<=12000?3:gap<=20000?4:gap<=32000?5:6];
+        }render_last_enqueued_=now;
         stats_.max_render_pcm_age_us=std::max(stats_.max_render_pcm_age_us,static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(now-(media_deadline-connector_.render_age)).count()));
         pcm_.erase(pcm_.begin(),pcm_.begin()+8);
         transmit(*seq,std::move(wire),true,now);
+        if(trace_.enabled()){trace_send->token=p.token;trace_send->time_b=audio_trace_ns(media_deadline);
+            trace_send->error=outbound_.back().data[2]; // regenerated wire sequence: provenance only
+            trace_send->value_a=audio_trace_ns(now)-audio_trace_ns(media_deadline-connector_.render_age);trace_.emit(*trace_send,trace_context());outbound_.back().trace=trace_context();}
         // The oldest constituent frame bounds this physical send only. Keep
         // the request's own deadline for its remaining, possibly fresher PCM.
         outbound_.back().media_deadline=media_deadline;outbound_.back().scheduled_at=scheduled_at;break;
     }
 }
 void Core::radio(uint8_t kind,uint8_t wcid,std::span<const uint8_t> data,Clock::time_point now,std::optional<Clock::time_point> arrived){
-    if(kind==1){if(!wcid || wcid>16 || data.size()!=6)throw Error("Invalid association");reset();stats_.wcid=wcid;return;}
+    if(kind==1){if(!wcid || wcid>16 || data.size()!=6)throw Error("Invalid association");reset();stats_.wcid=wcid;trace_range(AudioEvent::lifecycle,AudioReason::associate,now,0,0,0,0);return;}
     if(!wcid || wcid!=stats_.wcid)return;
-    if(kind==3){reset();return;}
+    if(kind==3){trace_range(AudioEvent::lifecycle,AudioReason::disconnect,now,0,0,0,0);reset();return;}
     if(kind==2){
         const auto decoded=packets(data);
         for(const auto &p:decoded)if(p.decoded.command==2 && p.decoded.options==32 && p.decoded.payload.size()>=28 && p.wire.size()<=64){
@@ -282,6 +388,9 @@ void Core::radio(uint8_t kind,uint8_t wcid,std::span<const uint8_t> data,Clock::
     }
     else if(kind==4){
         const auto received=std::min(arrived.value_or(now),now);
+        if(trace_.enabled()){AudioTraceEvent e;e.at_ns=audio_trace_ns(now);e.kind=static_cast<uint64_t>(AudioEvent::rx);e.time_a=audio_trace_ns(received);e.time_b=audio_trace_ns(now);
+            if(now-received>=std::chrono::milliseconds(32) || (radio_last_!=Clock::time_point{} && received<radio_last_))e.reason=static_cast<uint64_t>(AudioReason::stale_rx);
+            trace_.emit(e,trace_context());}
         if(now-received>=std::chrono::milliseconds(32) || (radio_last_!=Clock::time_point{} && received<radio_last_)){++stats_.stale_audio;pump(now);return;}
         std::vector<Packet> parsed;
         try{parsed=packets(data);}catch(const Error &){bad_audio(now);pump(now);return;}
@@ -292,8 +401,12 @@ void Core::radio(uint8_t kind,uint8_t wcid,std::span<const uint8_t> data,Clock::
             bad_audio(now);return true;
         });
         if(parsed.empty()){pump(now);return;}
+        if(trace_.enabled()){const auto ordinal=++trace_next_rx_;for(size_t at=0;at<parsed.size();at+=8){AudioTraceEvent e;e.at_ns=audio_trace_ns(now);e.kind=uint64_t(AudioEvent::rx_sequence);
+            e.time_a=audio_trace_ns(received);e.time_b=audio_trace_ns(now);e.value_a=ordinal;e.count=std::min(size_t(8),parsed.size()-at);
+            for(size_t i=0;i<e.count;++i)e.frames[i]=uint64_t(parsed[at+i].decoded.sequence)|(uint64_t(at+i)<<8);trace_.emit(e,trace_context());}}
         if(radio_last_!=Clock::time_point{} && received>radio_last_)stats_.max_radio_gap_us=std::max(stats_.max_radio_gap_us,static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(received-radio_last_).count()));
         if(!connector_.independent_clock)render_timing_.observe(received,parsed.size());
+        if(connector_.pid==0x0b32)headset_render_timing_.observe(received,parsed.size(),parsed.back().decoded.sequence);
         stats_.layout=true;radio_last_=received;if(!audio_)return;
         if(!control_){stats_.capture_without_usb+=parsed.size()*8;return;}
         if(parsed.size()>8){stats_.dropped+=(parsed.size()-8)*8;parsed.erase(parsed.begin(),parsed.end()-8);}
@@ -307,9 +420,13 @@ void Core::complete(uint8_t wcid,uint32_t token,int32_t status,Clock::time_point
     if((status && status!=-18) || diagnostic_verbose)diagnostic("radio_tx_complete",{{"wcid",wcid},{"token",token},{"status",status}},status!=0);
     if(wcid!=stats_.wcid)return;const auto t=tokens_.find(token);if(t==tokens_.end())return;
     const auto seq=t->second;tokens_.erase(t);auto it=pending_.find(seq);if(it==pending_.end())return;auto &p=it->second;p.token=0;
+    if(trace_.enabled() && p.kind==Kind::render){AudioTraceEvent e;e.at_ns=audio_trace_ns(now);e.kind=static_cast<uint64_t>(AudioEvent::complete);e.urb=seq;e.token=token;
+        e.status=status;e.count=p.in_flight;e.frames=p.trace_flight;e.depth=render_wait_.size();e.time_a=audio_trace_ns(p.media_deadline-connector_.render_age);e.time_b=audio_trace_ns(p.media_deadline);
+        e.reason=static_cast<uint64_t>(status==-18?AudioReason::unsent:status?AudioReason::uncertain:AudioReason::none);trace_.emit(e,trace_context());}
     // A deliberately expired, unsent PCM block is media loss, not RF failure.
     if(status==-18 && p.kind==Kind::render){
         ++stats_.render_tx_expired;
+        stats_.pcm_discarded+=p.in_flight;stats_.pcm_pending-=p.in_flight;p.in_flight=0;
         if(!p.media_lost){p.media_lost=true;++stats_.render_expired;}
         p.lost_slots|=p.sending_slots;
         p.sending_slots=0;p.sending_frames.fill(0);stats_.render_dropped_frames+=8;report_media_drops(now);
@@ -321,7 +438,7 @@ void Core::complete(uint8_t wcid,uint32_t token,int32_t status,Clock::time_point
     }
     if(status){const bool control=p.kind==Kind::irq_out;if(p.kind==Kind::render)++stats_.render_tx_failed;fail(seq,status);recover_usb(control?"control-tx-failed":"audio-tx-failed");pump(now);return;}
     if(p.kind==Kind::render && now>=p.media_deadline)++stats_.render_success_after_deadline;
-    if(p.kind==Kind::render){for(size_t i=0;i<p.sent_frames.size();++i)p.sent_frames[i]+=p.sending_frames[i];p.sending_frames.fill(0);p.sending_slots=0;++stats_.audio_tx;p.deadline=now+std::chrono::seconds(5);}
+    if(p.kind==Kind::render){stats_.pcm_completed+=p.in_flight;stats_.pcm_pending-=p.in_flight;p.in_flight=0;for(size_t i=0;i<p.sent_frames.size();++i)p.sent_frames[i]+=p.sending_frames[i];p.sending_frames.fill(0);p.sending_slots=0;++stats_.audio_tx;p.deadline=now+std::chrono::seconds(5);}
     else {stats_.tx+=packets(p.request.data).size();Completion c;c.actual=static_cast<uint32_t>(p.request.length);finish(seq,c);}
     pump(now);
 }

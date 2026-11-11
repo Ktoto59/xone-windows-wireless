@@ -28,11 +28,10 @@ Third-party notices remain with the relevant source/header and installed payload
 Inno Setup builds the installer and retains its runtime notices.
 
 Python is a development/reference dependency, not bundled in the current Setup.
-Development runtime installers include unchanged Microsoft stock-driver CABs for
-045E:02FE, 02E6, 02F9 and 091E, including their adapter firmware. Official source
-URLs and SHA-256 hashes are recorded in `drivers/stock/packages.json`; scripts
-verify each CAB and Microsoft catalog. These vendor packages remain separate
-from GPL project code and are not included in the source archive or Git tree.
+Setup obtains Microsoft stock-driver CABs and adapter RAM firmware directly
+from Microsoft when required. Download and catalog verification are handled by
+the setup scripts. The release payload and source archive exclude the vendor
+binaries. Original driver recovery backups remain on the installing machine.
 Other system DLL/SYS files, PDBs, private driver-store backups, test
 certificates, local data and packet/audio captures are not distributed. Public
 USB profiles contain model descriptors with physical serials omitted. The project

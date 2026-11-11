@@ -44,7 +44,7 @@ try{
 function Read-XoneJson($Path){if(Test-Path -LiteralPath $Path){Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json}}
 function Write-XoneJson($Path,$Value){[void][IO.Directory]::CreateDirectory((Split-Path -Parent $Path));$Value | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $Path -Encoding UTF8}
 function Move-XonePreviousInstallation($Root){}
-function Initialize-XoneApplication($Root,$InstanceId,[switch]$AllowPendingRestart){Write-XoneJson (Join-Path $Root 'config/devices.local.json') @{Devices=@()};return @{ReconnectRequired=$false}}
+function Initialize-XoneApplication($Root,$InstanceId,[switch]$AllowPendingRestart,[switch]$PreserveStockMode){if(-not $PreserveStockMode){throw 'Setup did not request preservation of stock mode'};Write-XoneJson (Join-Path $Root 'config/devices.local.json') @{Devices=@()};return @{ReconnectRequired=$false}}
 function Get-XoneUsbipStatus{return @{Ready=$true}}
 function Test-XoneFirmware($Root){return $true}
 function Read-XoneDeviceConfig($Path,[switch]$AllowEmpty){return @{Devices=@()}}
@@ -73,6 +73,15 @@ param($Mode,[switch]$NoStart)
     Check ($LASTEXITCODE -eq 0) 'Startup opt-in application failed'
     $startupCall=Get-Content -LiteralPath (Join-Path $fixture 'work/startup-call.json') -Raw | ConvertFrom-Json
     Check ($startupCall.Mode -eq 'Enable' -and $startupCall.NoStart) 'Startup registration ignored separate start-now choice'
+    [IO.File]::WriteAllText((Join-Path $fixture 'work/application-setup.json'),'{"StockMode":true}')
+    & $powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $action -Action ConfigureStartup
+    Check ($LASTEXITCODE -eq 0) 'Stock-mode startup update failed'
+    $startupCall=Get-Content -LiteralPath (Join-Path $fixture 'work/startup-call.json') -Raw | ConvertFrom-Json
+    Check ($startupCall.Mode -eq 'Disable') 'Stock-mode upgrade enabled sign-in startup'
+    & $powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $action -Action Start -AfterSetup
+    Check ($LASTEXITCODE -eq 0) 'Stock-mode Start after setup failed'
+    $startupCall=Get-Content -LiteralPath (Join-Path $fixture 'work/startup-call.json') -Raw | ConvertFrom-Json
+    Check ($startupCall.Mode -eq 'Disable') 'Stock-mode upgrade started the bridge'
     [IO.File]::Delete((Join-Path $fixture 'config/app.local.json'))
     & $powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $action -Action ConfigureStartup | Out-Null
     Check ($LASTEXITCODE -eq 1) 'Missing preferences silently enabled startup'

@@ -27,7 +27,10 @@ struct ControllerStatus {
     std::optional<Audio> audio;
     std::string authentication;
     uint8_t auth_version,peer_auth_version;
-    struct UsbTx { uint64_t packets=0,over_8ms=0,expired=0,failed=0; int64_t max_us=0,last_us=0,max_queue_us=0,max_start_lateness_us=0;int last_error_status=0;uint32_t last_native_error=0,last_error_bytes=0; } usb_tx;
+    struct UsbTx { uint64_t packets=0,over_8ms=0,expired=0,failed=0,audio_packets=0,control_packets=0,audio_queue_over_1ms=0,audio_queue_over_4ms=0,audio_queue_over_8ms=0;
+        std::array<uint64_t,7> audio_start_gaps{};
+        std::chrono::steady_clock::time_point last_audio_started{};
+        int64_t max_us=0,last_us=0,max_queue_us=0,max_start_lateness_us=0;int last_error_status=0;uint32_t last_native_error=0,last_error_bytes=0; } usb_tx;
     uint64_t malformed_gip_packets=0;
     bool output_recovering=false;
     unsigned output_recovery_attempt=0;
@@ -42,6 +45,7 @@ class Session {
     AudioOutput *audio_output_;
     RawGipOutput *raw_output_;
     std::unique_ptr<RadioTxQueue> tx_queue_;
+    AudioTraceWriter audio_trace_;
     uint64_t tx_epoch_=0;
     bool trace_;
     std::array<std::unique_ptr<Client>,16> clients_;

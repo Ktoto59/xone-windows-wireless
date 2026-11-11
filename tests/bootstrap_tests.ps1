@@ -6,7 +6,7 @@ $taskRoot=Split-Path -Parent $PSScriptRoot
 function Check($Condition,[string]$Message){if(-not $Condition){throw $Message}}
 $fixture=Join-Path $taskRoot ('work/bootstrap-test-'+[guid]::NewGuid().ToString('N'))
 $script:fixtureCab=[IO.Path]::GetFullPath($CabPath)
-$script:fixtureRoot=$fixture;$script:fixtureService='';$script:usbipReady=$false
+$script:fixtureRoot=$fixture;$global:bootstrapFixtureService='';$script:usbipReady=$false
 $script:downloads=0;$script:installs=0;$script:stockInstalls=0
 $script:installerExitCode=0;$script:trustedInstaller=$true
 foreach($dir in @('scripts','outputs')){[void][IO.Directory]::CreateDirectory((Join-Path $fixture $dir))}
@@ -28,16 +28,20 @@ foreach($required in @('work/firmware/FW_ACC_00U.bin','work/usbip-installed','wo
 [IO.File]::WriteAllText((Join-Path $root 'work/bound'),'fixture binding completed')
 $backup=Join-Path $root 'work/driver-backup';[void][IO.Directory]::CreateDirectory($backup)
 $preparedDirectory=Join-Path $root ('work/downloads/stock-02FE-'+(Get-XoneAdapterPackage $InstanceId).Hash)
-Copy-Item -LiteralPath (Join-Path $preparedDirectory 'mt7612us_RL.inf') -Destination $backup
-Copy-Item -LiteralPath (Join-Path $preparedDirectory 'mt7612US.cat') -Destination $backup
-Copy-Item -LiteralPath (Join-Path $preparedDirectory 'mt7612US.sys') -Destination $backup
+Get-ChildItem -LiteralPath $preparedDirectory -File | Copy-Item -Destination $backup
+$global:bootstrapFixtureService='WinUSB'
 Write-XoneJson (Join-Path $root 'work/binding-state.json') @{InstanceId=$InstanceId;Service='mt7612US';InfName='oem1.inf';Section='MTWLAN.ndi';UpperFilters=@{Present=$false;Value=@()};InterfaceGuids=@{Present=$false;Value=@()}}
 '@)
 function Get-XoneRecoveryInf($State){return (Join-Path $script:fixtureRoot ('work/downloads/stock-02FE-'+$script:XoneFirmwareCabHash+'/mt7612us_RL.inf'))}
 function Stop-XoneManagedBridge($Root){}
 function Assert-XoneRadioIdle {}
-function Get-PnpDevice {param($InstanceId,[switch]$PresentOnly,$ErrorAction) return [pscustomobject]@{InstanceId='USB\VID_045E&PID_02FE\EXAMPLE';Status='Unknown'}}
-function Get-XoneDeviceService($InstanceId){return $script:fixtureService}
+function Get-PnpDevice {param($InstanceId,[switch]$PresentOnly,$ErrorAction) return [pscustomobject]@{InstanceId='USB\VID_045E&PID_02FE\EXAMPLE';Status='OK'}}
+function Get-XoneDeviceService($InstanceId){return $global:bootstrapFixtureService}
+function Get-XoneDriverStoreInf($PublishedInf){return $PublishedInf}
+function Get-XoneRecoveryDevice($InstanceId){
+    $winusb=$global:bootstrapFixtureService -eq 'WinUSB'
+    return [pscustomobject]@{InstanceId=$InstanceId;Service=$global:bootstrapFixtureService;InfName=$(if($winusb){'winusb.inf'}else{'oem1.inf'});Section=$(if($winusb){'WINUSB'}else{'MTWLAN.ndi'})}
+}
 function Get-XoneUsbipStatus {
     return [pscustomobject]@{Path=(Join-Path $script:fixtureRoot 'work/usbip-installed');Version='0.9.8.1';Ready=$script:usbipReady}
 }
@@ -68,7 +72,7 @@ function Start-Process {param($FilePath,$ArgumentList,$Verb,$WindowStyle,[switch
 function Invoke-XonePnputil([string[]]$Arguments){
     if($Arguments[0] -eq '/add-driver'){
         Check ([IO.File]::Exists($Arguments[1])) 'Missing stock INF'
-        $script:stockInstalls++;$script:fixtureService='mt7612US'
+        $script:stockInstalls++;$global:bootstrapFixtureService='mt7612US'
         [IO.File]::WriteAllText((Join-Path $script:fixtureRoot 'work/stock-installed'),'fixture')
     }else{Check ($Arguments[0] -eq '/restart-device') 'Unexpected PnP operation'}
     return 0
@@ -80,9 +84,17 @@ try{
     Check ([IO.File]::Exists((Join-Path $fixture 'work/bound'))) 'Binding did not run after preparation'
     $config=Read-XoneJson (Join-Path $fixture 'config/devices.local.json')
     Check ($config.BridgeBackend -eq 'cpp' -and $config.Devices.Count -eq 0) 'Fresh configuration requires a headset or manual mapping'
-    $before=$script:downloads;$script:fixtureService='WinUSB'
+    $before=$script:downloads;$global:bootstrapFixtureService='WinUSB'
     [void](Initialize-XoneApplication $fixture '' -AllowPendingRestart)
     Check ($script:downloads -eq $before -and $script:installs -eq 1 -and $script:stockInstalls -eq 1) 'Prepared installation repeated dependency installs'
+    $configPath=Join-Path $fixture 'config/devices.local.json'
+    $configHash=(Get-FileHash -LiteralPath $configPath).Hash
+    [IO.File]::Delete((Join-Path $fixture 'work/bound'))
+    $global:bootstrapFixtureService='mt7612US'
+    $upgrade=Initialize-XoneApplication $fixture '' -AllowPendingRestart -PreserveStockMode
+    Check ($upgrade.StockMode -and -not [IO.File]::Exists((Join-Path $fixture 'work/bound'))) 'Upgrade rebound an existing stock-mode installation'
+    Check ((Get-FileHash -LiteralPath $configPath).Hash -eq $configHash) 'Upgrade changed existing configuration'
+    Write-Output 'PASS stock-mode upgrade preserves binding and configuration'
     $script:usbipReady=$false
     Initialize-XonePrerequisites $fixture
     Check ($script:installs -eq 2 -and $script:usbipReady) 'Incomplete tested USBip installation was not repaired automatically'

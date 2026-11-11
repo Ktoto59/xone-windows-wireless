@@ -138,6 +138,9 @@ struct NativeUsbOutput::Impl {
             <<",\"RenderQueueHighWater\":"<<s.render_high_water<<",\"RenderPendingHighWater\":"<<s.render_pending_high_water<<",\"RenderPeriodNs\":"<<core.render_period().count()<<",\"MaxRadioAudioGapUs\":"<<s.max_radio_gap_us
             <<",\"RenderExpiredBeforeTx\":"<<s.render_expired_before_tx<<",\"RenderTxExpired\":"<<s.render_tx_expired<<",\"RenderTxFailed\":"<<s.render_tx_failed<<",\"RenderPcmExpiredFrames\":"<<s.render_pcm_expired
             <<",\"MaxRenderLatenessUs\":"<<s.max_render_lateness_us<<",\"MaxRenderPcmAgeUs\":"<<s.max_render_pcm_age_us<<",\"RenderSuccessAfterDeadline\":"<<s.render_success_after_deadline
+            <<",\"RenderPcmReceivedFrames\":"<<s.pcm_received<<",\"RenderPcmEnqueuedFrames\":"<<s.pcm_enqueued<<",\"RenderPcmCompletedFrames\":"<<s.pcm_completed
+            <<",\"RenderPcmDiscardedFrames\":"<<s.pcm_discarded<<",\"RenderPcmCancelledFrames\":"<<s.pcm_cancelled<<",\"RenderPcmUncertainFrames\":"<<s.pcm_uncertain<<",\"RenderPcmPendingFrames\":"<<s.pcm_pending
+            <<",\"RenderPcmLastEnqueuedId\":"<<s.pcm_last_enqueued<<",\"RenderPcmGapFrames\":"<<s.pcm_gap_frames<<",\"RenderPcmOrderErrors\":"<<s.pcm_order_errors<<",\"RenderSendGapBuckets\":"<<Json(s.render_send_gaps).dump()
             <<",\"TimerWakes\":"<<timer_wakes<<",\"TimerLate1ms\":"<<timer_late_1ms<<",\"TimerLate8ms\":"<<timer_late_8ms<<",\"MaxTimerLatenessUs\":"<<max_timer_lateness_us
             <<",\"MaxTxCompletionDispatchUs\":"<<max_tx_completion_dispatch_us<<",\"MaxUsbReplyFlushUs\":"<<(imported?imported->max_reply_flush_us:0)
             <<",\"StaleAudioEvents\":"<<s.stale_audio<<",\"MalformedAudioPackets\":"<<s.malformed_audio<<",\"AudioResyncs\":"<<s.audio_resyncs<<",\"UsbModeSwitchSuppressed\":"<<s.mode_suppressed<<"}";
@@ -181,7 +184,7 @@ struct NativeUsbOutput::Impl {
                 }
             }
         }
-        for(const auto &request:expired)core.complete(request.wcid,request.token,-18);
+        for(const auto &request:expired){core.note_native_rejection(request.token);core.complete(request.wcid,request.token,-18);}
         const auto now=usbip::Core::Clock::now();
         // A live USB interrupt URB may wait indefinitely on an idle device.
         // Limit only incomplete imports; TCP close and RF generation own lifetime.

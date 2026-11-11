@@ -1,6 +1,6 @@
 ; SPDX-License-Identifier: GPL-2.0-or-later
 #ifndef AppVersion
-  #define AppVersion "0.1.0-alpha.6.1"
+  #define AppVersion "0.1.0-rc.7"
 #endif
 #ifndef StageDir
   #error StageDir must point to a verified public release stage
@@ -116,6 +116,7 @@ begin
   DeleteFile(MaintenanceResultPath(Action) + '.error.txt');
   Parameters := '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\scripts\Setup-Action.ps1') + '" -Action ' + Action + ' -ResultPath "' + MaintenanceResultPath(Action) + '"';
   if Action = 'InitializePreferences' then Parameters := Parameters + ' -Startup ' + StartupChoice;
+  if Action = 'Start' then Parameters := Parameters + ' -AfterSetup';
   if Elevated then
     Result := ShellExec('runas', ProgramPath, Parameters, ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode)
   else

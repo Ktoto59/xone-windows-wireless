@@ -16,11 +16,10 @@ foreach($taskFile in $taskManifest.Files){
 $taskForbidden=@(Get-ChildItem -LiteralPath $taskStage -Recurse -File | Where-Object {$_.Extension -in @('.py','.pyc','.bin','.log') -or $_.Name -match '\.local\.'})
 if($taskForbidden.Count){throw 'Private/research payload was included'}
 . (Join-Path $taskRoot 'scripts/Setup-Helpers.ps1')
-if(-not $taskManifest.MicrosoftDriversIncluded -or -not $taskManifest.FirmwareIncluded){throw 'Runtime manifest does not declare the bundled Microsoft packages'}
-foreach($taskModel in @('02FE','02E6','02F9','091E')){
-    [void](Get-XoneBundledStockCab $taskStage ('USB\VID_045E&PID_'+$taskModel+'\PACKAGE'))
-}
-if(@(Get-ChildItem -LiteralPath (Join-Path $taskStage 'drivers/stock') -File -Filter '*.cab').Count -ne 4){throw 'Unexpected bundled stock-driver package count'}
+if($taskManifest.MicrosoftDriversIncluded -ne $false -or $taskManifest.FirmwareIncluded -ne $false -or
+   @(Get-ChildItem -LiteralPath $taskStage -Recurse -File -Filter '*.cab').Count){throw 'Microsoft driver or firmware payload in public package'}
+$taskCapabilities=Get-Content -LiteralPath (Join-Path $taskStage 'outputs/runtime-capabilities.json') -Raw | ConvertFrom-Json
+if($taskCapabilities.DefaultAudioProfile -ne 'P6' -or $taskCapabilities.PacketTrace -ne $false){throw 'Expected P6 production binaries'}
 if(@(Get-ChildItem -LiteralPath (Join-Path $taskStage 'outputs') -File -Filter '*.exe').Count -ne 3){throw 'Unexpected runtime executable count'}
 Get-ChildItem -LiteralPath (Join-Path $taskStage 'scripts') -Filter '*.ps1' | ForEach-Object {
     $taskTokens=$null;$taskErrors=$null
@@ -54,6 +53,19 @@ foreach($taskFile in $taskManifest.Files){
 }
 if(Test-Path -LiteralPath (Join-Path $taskInstall 'work')){throw 'Smoke test executed runtime/driver hooks'}
 if($taskRegistered.SmokeStartup -ne 'on' -or $taskRegistered.SmokeStartRequested -ne 1){throw 'Default startup/start-now selections were not applied'}
+$taskPrivateFiles=@('config/paired-devices.local.json','config/devices.local.json','work/binding-state.json','work/driver-backup/recovery.fixture')
+foreach($relative in $taskPrivateFiles){
+    $path=Join-Path $taskInstall $relative
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $path))
+    [IO.File]::WriteAllText($path,('smoke fixture '+$relative))
+}
+function Assert-SmokePrivateFiles {
+    foreach($relative in $taskPrivateFiles){
+        if([IO.File]::ReadAllText((Join-Path $taskInstall $relative)) -ne ('smoke fixture '+$relative)){
+            throw ('Private fixture was changed: '+$relative)
+        }
+    }
+}
 $taskCases=@(@{Options='/TASKS="startnow"';Startup='off';StartNow=1},
     @{Options='/TASKS="autostart"';Startup='on';StartNow=0},
     @{Options='/TASKS=""';Startup='off';StartNow=0},
@@ -63,7 +75,7 @@ foreach($taskCase in $taskCases){
     if($taskProcess.ExitCode -ne 0){throw 'Smoke upgrade failed'}
     $taskRegistered=Get-ItemProperty -LiteralPath $taskKey
     if($taskRegistered.SmokeStartup -ne $taskCase.Startup -or $taskRegistered.SmokeStartRequested -ne $taskCase.StartNow){throw 'Independent startup options were ignored or lost on upgrade'}
-    if(Test-Path -LiteralPath (Join-Path $taskInstall 'work')){throw 'Smoke upgrade executed runtime/driver hooks'}
+    Assert-SmokePrivateFiles
 }
 $taskUninstaller=Join-Path $taskInstall 'unins000.exe'
 $taskProcess=Start-Process -FilePath $taskUninstaller -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -WindowStyle Hidden -PassThru -Wait
@@ -72,6 +84,10 @@ $taskDeadline=[datetime]::UtcNow.AddSeconds(10)
 while((Test-Path -LiteralPath (Join-Path $taskInstall 'outputs/xone-background.exe')) -and [datetime]::UtcNow -lt $taskDeadline){Start-Sleep -Milliseconds 100}
 if((Test-Path $taskKey) -or (Test-Path -LiteralPath (Join-Path $taskInstall 'outputs/xone-background.exe'))){throw 'Smoke registration or payload survived removal'}
 if((Test-Path -LiteralPath $taskStartShortcut) -or (Test-Path -LiteralPath $taskStopShortcut)){throw 'Smoke start/stop shortcuts survived removal'}
+Assert-SmokePrivateFiles
+foreach($relative in $taskPrivateFiles){[IO.File]::Delete((Join-Path $taskInstall $relative))}
+foreach($relative in @('work/driver-backup','work','config')){[IO.Directory]::Delete((Join-Path $taskInstall $relative))}
+[IO.Directory]::Delete($taskInstall)
 $taskResult=@{Passed=$true;HardwareHooksExecuted=$false;Version=$taskManifest.Version;PayloadHashesChecked=$taskManifest.Files.Count;InstallPath=$taskInstall;CheckedUtc=[datetime]::UtcNow.ToString('o')}
 $taskResult | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $taskOutput 'result.json')
-Write-Output 'PASS payload hashes/privacy, Installed apps icon, startup/start-now opt-out and remembered upgrade choices, removal; hardware hooks intentionally not executed'
+Write-Output 'PASS payload hashes/privacy, Installed apps icon, startup/start-now opt-out and remembered upgrade choices, private file preservation, removal; hardware hooks intentionally not executed'

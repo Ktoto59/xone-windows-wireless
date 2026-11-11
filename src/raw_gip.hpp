@@ -5,6 +5,7 @@
 #include <chrono>
 #include <algorithm>
 #include <stop_token>
+#include "audio_trace.hpp"
 namespace xone {
 using Bytes=std::vector<uint8_t>;
 struct RawGipTransmit {
@@ -12,6 +13,7 @@ struct RawGipTransmit {
     std::chrono::steady_clock::time_point media_deadline=std::chrono::steady_clock::time_point::max();
     std::stop_token cancellation;
     std::chrono::steady_clock::time_point scheduled_at{};
+    AudioTraceContext trace;
 };
 struct RawGipFault {uint8_t wcid;std::string error;};
 inline void prioritize_control(std::vector<RawGipTransmit> &requests){

@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 [CmdletBinding()]
-param([ValidatePattern('^\d+\.\d+\.\d+(?:-[a-z0-9.]+)?$')][string]$Version='0.1.0-alpha.6.1',
+param([ValidatePattern('^\d+\.\d+\.\d+(?:-[a-z0-9.]+)?$')][string]$Version='0.1.0-rc.7',
       [string]$LauncherDir='')
 $ErrorActionPreference='Stop'
 $taskRoot=Split-Path -Parent $PSScriptRoot
+$taskStatus=@(& git -C $taskRoot status --porcelain)
+if($LASTEXITCODE -ne 0 -or $taskStatus.Count){throw 'Package from a clean Git checkout of the release commit.'}
 $taskDist=Join-Path $taskRoot 'dist'
 [void][IO.Directory]::CreateDirectory($taskDist)
 $taskName='xone-windows-wireless-'+$Version+'-windows-x64'
@@ -30,8 +32,9 @@ function Assert-PublicReleaseBinary([string]$Path){
 }
 $taskRuntimeFiles=@('LICENSE','third_party/json/LICENSE.MIT','third_party/vigem/LICENSE',
     'docs/INSTALL.md','docs/TROUBLESHOOTING.md','docs/cpp-bridge.md',
+    'docs/releases/RELEASE-rc.7.md',
     'docs/LIMITATIONS.md','docs/PRIVACY.md','docs/UPSTREAM.md',
-    'scripts/Setup-Action.ps1','scripts/Setup-Helpers.ps1','scripts/Device-Config.ps1','scripts/Stock-Driver.ps1',
+    'scripts/Setup-Action.ps1','scripts/Setup-Helpers.ps1','scripts/Device-Config.ps1','scripts/Stock-Driver.ps1','scripts/Recovery-State.ps1','scripts/Recovery-Catalog.cs','scripts/Repair-XoneRecovery.ps1',
     'scripts/Set-XoneMode.ps1','scripts/Mode-Helpers.ps1',
     'scripts/Switch-WinUSB.ps1','scripts/Adapter-IdlePower.ps1','scripts/Set-AdapterIdlePower.ps1','scripts/Import-Firmware.ps1',
     'scripts/Set-AutomaticBridge.ps1','scripts/Run-MaintainedBridge.ps1','scripts/Get-ControllerStatus.ps1','docs/RUNTIME-IO.md')
@@ -39,9 +42,8 @@ $taskSourceExtra=@('README.md','.gitignore','.gitattributes','.mailmap','CHANGEL
     '.github/workflows/public-content.yml')
 Push-Location -LiteralPath $taskRoot
 try{
-    # Include new, non-ignored source files as well as tracked files. Never
-    # derive the installed payload from the complete development checkout.
-    $taskFiles=@(& git -c core.quotePath=false ls-files -co --exclude-standard | Sort-Object -Unique)
+    # Use committed paths for the source archive and an allowlist for runtime.
+    $taskFiles=@(& git -c core.quotePath=false ls-files | Sort-Object -Unique)
     if($LASTEXITCODE -ne 0 -or -not $taskFiles.Count){throw 'Package from a Git source checkout.'}
     foreach($taskFile in $taskFiles){
         if($taskFile -match '^(work|outputs|build|dist|runtime|\.git|\.agents|\.codex)/' -or $taskFile -match '\.local\.' -or $taskFile -match '(^|/)(__pycache__|\.pytest_cache)/' -or $taskFile -match '\.(pyc|log|bin|pdb)$'){continue}
@@ -50,7 +52,6 @@ try{
         }
     }
     foreach($taskFile in $taskRuntimeFiles){Copy-PackageFile $taskFile $taskStage}
-    & (Join-Path $PSScriptRoot 'Prepare-StockDriverBundle.ps1') -Destination (Join-Path $taskStage 'drivers/stock')
     $taskOutput=Join-Path $taskStage 'outputs'
     [void][IO.Directory]::CreateDirectory($taskOutput)
     foreach($taskBinary in @('xone-probe-cpp.exe','xone-background.exe','xone-bind.exe')){
@@ -62,10 +63,8 @@ try{
     }
     if($LauncherDir -and (Test-Path -LiteralPath (Join-Path $LauncherDir 'runtime-capabilities.json'))){Copy-Item -LiteralPath (Join-Path $LauncherDir 'runtime-capabilities.json') -Destination $taskOutput}
     $taskCommit=(& git rev-parse HEAD).Trim()
-    $taskDirty=[bool]@(& git status --porcelain).Count
     foreach($taskPackage in @($taskSourceStage,$taskStage)){
-        $taskHasStock=($taskPackage -eq $taskStage)
-        $taskManifest=[ordered]@{Project='xone-windows-wireless';Version=$Version;Architecture='x64';BaseCommit=$taskCommit;WorkingTreeModified=$taskDirty;BuiltAt=[datetime]::UtcNow.ToString('o');FirmwareIncluded=$taskHasStock;MicrosoftDriversIncluded=$taskHasStock;PrivateConfigurationIncluded=$false;Files=@()}
+        $taskManifest=[ordered]@{Project='xone-windows-wireless';Version=$Version;Architecture='x64';BaseCommit=$taskCommit;WorkingTreeModified=$false;BuiltAt=[datetime]::UtcNow.ToString('o');FirmwareIncluded=$false;MicrosoftDriversIncluded=$false;PrivateConfigurationIncluded=$false;Files=@()}
         foreach($taskFile in Get-ChildItem -LiteralPath $taskPackage -File -Recurse | Sort-Object FullName){
             $taskRelative=$taskFile.FullName.Substring($taskPackage.Length+1).Replace('\','/')
             $taskManifest.Files+=@{Path=$taskRelative;SHA256=(Get-FileHash -LiteralPath $taskFile.FullName -Algorithm SHA256).Hash.ToLowerInvariant();Bytes=$taskFile.Length}

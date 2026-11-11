@@ -1,11 +1,8 @@
 # Install, upgrade and remove
 
-This guide describes alpha.6 and explicitly marked development changes.
-Download Setup from the [alpha.6 release](https://github.com/Ktoto59/xone-windows-wireless/releases/tag/v0.1.0-alpha.6)
-or [build an installer](INSTALLER.md) from source. Older alpha.5.2 startup
-behavior differs as noted below.
-Use the Setup-x64.exe; extracting the
-runtime ZIP does not register the application or prepare the adapter.
+Download Setup from the [RC.7 release](https://github.com/Ktoto59/xone-windows-wireless/releases/tag/v0.1.0-rc.7)
+or [build it from source](INSTALLER.md). Use Setup-x64.exe to register the
+application and prepare the adapter. The runtime ZIP is for manual deployment.
 
 **Do not update firmware through the bridge, including OTA headset updates.**
 Stop the bridge and use a physical USB data cable for the actual device.
@@ -47,12 +44,8 @@ Series controller have been tested together on one PC. Both headsets are separat
 audio devices; playing one application in both requires audio routing by the
 application/Windows tools and is not automatic duplication by this bridge.
 
-Alpha.6 offers separate start-now and sign-in startup choices and remembers them
-on upgrade. Start-now is skipped if Windows requires a reboot; when sign-in
-startup is off, use **Start xone Wireless** from the Start menu after restart.
-In the published alpha.6, **Stop xone Wireless** stops the owned bridge without
-changing adapter drivers. The development shortcuts switch modes as described below.
-The older alpha.5.2 installer enables immediate and sign-in startup automatically.
+Setup remembers its independent start-now and sign-in startup selections on
+upgrade. A required reboot defers startup. P6 is the built-in audio profile.
 
 The invisible C++ host runs in the installing user's session.
 It does not run before sign-in. No Python, persistent PowerShell, control panel,
@@ -61,7 +54,7 @@ flashed as a persistent adapter update.
 
 ## Switch between the bridge and the Microsoft driver
 
-**Development builds after alpha.6:** use the Start menu shortcuts, leaving the
+Use the Start menu shortcuts, leaving the
 adapter connected in its configured USB port. Close audio/input sessions and
 switch the wireless device off before changing modes.
 
@@ -83,32 +76,34 @@ The shortcuts require matching private recovery data and refuse another adapter,
 account or installation's startup task. Keep `work/binding-state.json` and the
 driver backup. Low-level `Setup-Action.ps1 -Action Start/Stop` still control only
 the process for installer/maintenance use; `Set-XoneMode.ps1 -Mode Start/Stop`
-performs the manual mode change. Only these maintenance operations access files
-or run PowerShell; the audio path is unchanged. Hardware validation is pending.
+performs the manual mode change.
 
-Development Setup includes verified stock-driver CABs for all four supported
-adapter models. Stop can restore from that local payload if Windows lost the
-saved OEM package; no driver download is needed. The original adapter identity
-and registry snapshots remain private and required, so the bundle does not adopt
-an unknown WinUSB binding or copy another PC's recovery state.
-
-The published alpha.6 does not include mode-switching shortcuts. To restore its
-stock binding automatically, uninstall it with the adapter connected as below.
+If the saved OEM INF was renumbered, recovery validates the original signed
+package and updates only the recorded OEM name. If the exact package is missing
+from the Windows Driver Store, restoration stages the verified original backup.
 
 ## Upgrade and removal
 
-Run the newer Setup as the same Windows user. Setup stops its owned host and keeps
-private configuration/recovery metadata. A recognized earlier installation's
-startup task can be migrated; an unrelated active radio session blocks setup.
+1. Keep the adapter in its original USB port. Close active audio/input sessions.
+   If RC.7 Preview is active, run `Restore-Stable` with the manager from that
+   preview bundle and check that the Preview host has exited.
+2. Keep a private copy of the installed `config` directory, `work/binding-state.json`
+   and its original driver backup. Preserve any separate Preview pairing file
+   if you paired additional devices while testing.
+3. Compare the Setup SHA-256 with the release checksum file. Run Setup as the
+   same Windows user and use the existing installation directory. Upgrade in
+   place. Setup stops its own host, keeps pairing and settings, and validates
+   recovery data. An already valid WinUSB binding needs no rebind or restart.
+   An existing installation in Microsoft driver mode stays in that mode until
+   you choose **Start xone Wireless**, including when a start-now box is checked.
+4. Review the startup selections. After setup, reconnect or restart only if
+   requested. In bridge mode, check audio/input or query
+   `scripts/Get-ControllerStatus.ps1 -Json` from the installation directory.
 
-Development Setup after alpha.6.1 transfers both `binding-state.json` and the
-exported `driver-backup` from a recognized previous installation. It checks the
-selected adapter, registry snapshots, backup hashes and saved installed INF before
-accepting the transfer, then removes the old startup task. Originals are retained.
-An adapter already bound to WinUSB without matching recovery data blocks Setup
-with recovery instructions; it is no longer accepted as a complete installation.
-If the old task was previously removed, Setup cannot infer its former folder.
-Keep that folder and its recovery data for an explicit, verified transfer.
+A recognized previous installation with an owned sign-in task can transfer
+recovery data and pairing to another folder. Use the original directory for a
+routine upgrade. If Setup reports missing ownership data, an active foreign
+host or conflicting pairing, keep both folders and resolve the reported issue.
 
 Keep the adapter in its original USB port and remove **xone Wireless** (or the
 older **xone-windows-wireless** entry)
@@ -125,9 +120,7 @@ Default directory: `%LOCALAPPDATA%\Programs\xone-windows-wireless`.
 Private settings are under `config/*.local.json`; setup results and driver recovery
 data remain under `work/`. Current native runtime status/counters use shared memory
 and events, with no periodic state-file writes. Query the running installation with
-`scripts/Get-ControllerStatus.ps1 -Json`. Normal installer builds disable runtime
-diagnostic journals; explicit development sessions can capture diagnostics. Older
-releases retain file-based snapshots. Do not publish complete `work/` or `config/`
+`scripts/Get-ControllerStatus.ps1 -Json`. RC.7 keeps bounded local lifecycle and error journals. Packet tracing is disabled in the production build. Do not publish complete `work/` or `config/`
 directories: they can contain addresses, instance IDs and local paths. Normal
 operation records no audio.
 

@@ -2,6 +2,7 @@
 #pragma once
 #include "raw_gip.hpp"
 #include "usb_write_completion.hpp"
+#include "experimental_mmcss.hpp"
 #include <chrono>
 #include <condition_variable>
 #include <deque>
@@ -20,16 +21,20 @@ class RadioTxQueue {
 public:
     using Clock=std::chrono::steady_clock;
     using Sender=std::function<UsbTransmitResult(std::span<const uint8_t>,std::stop_token,Clock::time_point)>;
-    struct Work {uint8_t wcid;uint32_t token;uint64_t epoch;bool audio;Clock::time_point deadline;std::vector<Bytes> packets;Clock::time_point queued=Clock::now();std::stop_token cancellation;Clock::time_point scheduled_at{};};
-    struct Result {uint8_t wcid;uint32_t token;uint64_t epoch;bool audio;int status;uint64_t packets=0,over_8ms=0;int64_t last_us=0,max_us=0,queue_us=0,start_lateness_us=0;uint32_t native_error=0,transferred=0;Clock::time_point finished{};};
+    struct Work {uint8_t wcid;uint32_t token;uint64_t epoch;bool audio;Clock::time_point deadline;std::vector<Bytes> packets;Clock::time_point queued=Clock::now();std::stop_token cancellation;Clock::time_point scheduled_at{};AudioTraceContext trace;};
+    struct Result {uint8_t wcid;uint32_t token;uint64_t epoch;bool audio;int status;uint64_t packets=0,over_8ms=0;int64_t last_us=0,max_us=0,queue_us=0,start_lateness_us=0;uint32_t native_error=0,transferred=0;Clock::time_point finished{},started{};};
 private:
     Sender sender_;std::mutex mutex_;std::condition_variable wake_;
     std::deque<Work> control_,media_;std::vector<Result> done_;
     size_t controls_=0,medias_=0;bool closing_=false;
     uint8_t active_wcid_=0;uint64_t active_epoch_=0;std::stop_source active_stop_;
     std::jthread worker_;
+    AudioTraceWriter trace_writer_;
+    std::array<Clock::time_point,16> trace_last_start_{};
+    std::array<uint64_t,16> trace_last_stream_{};
     static Result result(const Work &w,int status){auto r=Result{w.wcid,w.token,w.epoch,w.audio,status};r.finished=Clock::now();return r;}
     void run(){
+        const ScopedExperimentalMmcss<> scheduling(MmcssRole::media_tx);
         for(;;){
             Work work{};std::stop_token stop;std::stop_source active;
             {std::unique_lock lock(mutex_);wake_.wait(lock,[&]{return closing_ || !control_.empty() || !media_.empty();});
@@ -39,11 +44,20 @@ private:
             auto completed=result(work,0);
             completed.queue_us=std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-work.queued).count();
             try{
+                AudioUsbTraceScope usb_trace(trace_writer_,work.trace,work.token,work.queued,work.scheduled_at,work.deadline);
                 std::stop_callback cancelled(work.cancellation,[active]()mutable{active.request_stop();});
                 for(const auto &packet:work.packets){
                     if(stop.stop_requested()){completed.status=-19;break;}
                     if(work.audio && Clock::now()>work.deadline){completed.status=-18;break;}
                     const auto before=Clock::now();
+                    if(trace_writer_.enabled() && work.audio && work.trace.stream){
+                        AudioTraceEvent e;e.at_ns=audio_trace_ns(before);e.kind=static_cast<uint64_t>(AudioEvent::tx_start);e.token=work.token;
+                        e.time_a=audio_trace_ns(work.scheduled_at);e.time_b=audio_trace_ns(work.deadline);e.value_a=audio_trace_ns(before)-audio_trace_ns(work.queued);
+                        const auto index=work.wcid-1;
+                        if(trace_last_stream_[index]==work.trace.stream)e.value_b=audio_trace_ns(before)-audio_trace_ns(trace_last_start_[index]);
+                        trace_last_stream_[index]=work.trace.stream;trace_last_start_[index]=before;trace_writer_.emit(e,work.trace);
+                    }
+                    if(completed.started==Clock::time_point{})completed.started=before;
                     if(work.audio && work.scheduled_at!=Clock::time_point{})completed.start_lateness_us=std::max(int64_t(0),std::chrono::duration_cast<std::chrono::microseconds>(before-work.scheduled_at).count());
                     const auto sent=sender_(packet,stop,work.audio?work.deadline:Clock::time_point::max());
                     completed.status=sent.status;completed.native_error=sent.native_error;completed.transferred=sent.transferred;
@@ -54,6 +68,10 @@ private:
                 }
             }catch(...){completed.status=-19;}
             completed.finished=Clock::now();
+            if(trace_writer_.enabled() && work.audio && work.trace.stream){AudioTraceEvent e;e.at_ns=audio_trace_ns(completed.finished);e.kind=static_cast<uint64_t>(AudioEvent::usb_result);
+                e.token=work.token;e.time_a=audio_trace_ns(completed.started);e.time_b=audio_trace_ns(work.deadline);
+                e.status=completed.status;e.error=completed.native_error;e.transferred=completed.transferred;e.count=completed.packets;
+                e.value_a=completed.queue_us;trace_writer_.emit(e,work.trace);}
             {std::lock_guard lock(mutex_);active_wcid_=0;done_.push_back(std::move(completed));}
         }
     }
@@ -62,13 +80,16 @@ public:
         if(!sender_)throw std::invalid_argument("Missing radio sender");worker_=std::jthread([this]{run();});
     }
     ~RadioTxQueue(){stop();}
-    bool push(Work work){
+    bool push(Work work,AudioTraceWriter *observer=nullptr){
         if(!work.wcid || work.wcid>16 || work.packets.empty() || work.packets.size()>8 || std::any_of(work.packets.begin(),work.packets.end(),[](const auto &p){return p.empty() || p.size()>4096;}))throw std::invalid_argument("Invalid radio work");
         std::lock_guard lock(mutex_);
         if(closing_)return false;
         if(work.audio){
             if(medias_>=64 || std::count_if(media_.begin(),media_.end(),[&](const auto &w){return w.wcid==work.wcid;})>=4)return false;
             ++medias_;media_.push_back(std::move(work));
+            if(observer && observer->enabled() && media_.back().trace.stream){const auto &queued=media_.back();AudioTraceEvent e;
+                e.at_ns=audio_trace_ns(Clock::now());e.kind=uint64_t(AudioEvent::tx_enqueued);e.token=queued.token;e.depth=media_.size();
+                e.time_a=audio_trace_ns(queued.queued);e.time_b=audio_trace_ns(queued.deadline);e.value_a=audio_trace_ns(queued.scheduled_at);observer->emit(e,queued.trace);}
         }else{if(controls_>=256)throw std::overflow_error("Reliable radio TX queue overflow");++controls_;control_.push_back(std::move(work));}
         wake_.notify_one();return true;
     }

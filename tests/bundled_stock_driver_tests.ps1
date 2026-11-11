@@ -10,6 +10,8 @@ $script:publishedDirectory=Join-Path $fixture 'published'
 $script:staged=0
 function Get-XoneDownload {throw 'Offline test attempted a download'}
 function Get-XoneRecoveryInf($State){return (Join-Path $script:publishedDirectory $State.InfName)}
+function Get-XoneDriverStoreInf($PublishedInf){return (Join-Path $script:preparedSource 'mt7612us_RL.inf')}
+function Get-XoneRecoveryDevice($InstanceId){return [pscustomobject]@{InstanceId=$InstanceId;Service='WinUSB';InfName='winusb.inf';Section='WINUSB'}}
 function Invoke-XonePnputil([string[]]$Arguments){
     if($Arguments[0] -eq '/export-driver'){
         Check ($Arguments.Count -eq 3 -and $Arguments[1] -eq 'oem999.inf') 'Export selected an unrelated driver'
@@ -25,6 +27,7 @@ function Invoke-XonePnputil([string[]]$Arguments){
 }
 function Get-XonePublishedStockInf([string]$Hash){
     $path=Join-Path $script:publishedDirectory 'oem999.inf'
+    if(-not [IO.File]::Exists($path)){throw 'Not published yet'}
     Check ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -eq $Hash) 'Published INF differs'
     return $path
 }
@@ -39,13 +42,17 @@ try{
     $instance='USB\VID_045E&PID_02FE\EXAMPLE';$package=Get-XoneAdapterPackage $instance
     $saved=[pscustomobject]@{InstanceId=$instance;Service=$package.Service;InfName='oem1.inf';Section=$package.Section;
         UpperFilters=[pscustomobject]@{Present=$true;Value=@('xboxgip','retained-filter')};InterfaceGuids=[pscustomobject]@{Present=$false;Value=@()}}
+    $prepared=Get-XonePreparedStockPackage $fixture $instance
+    $saved | Add-Member -NotePropertyName BackupInfSHA256 -NotePropertyValue (Get-FileHash -LiteralPath $prepared.Inf).Hash.ToLowerInvariant()
+    $originalBackup=Join-Path (Get-XoneRecoveryBackupRoot $fixture $saved) 'fixture-package'
+    [void][IO.Directory]::CreateDirectory($originalBackup)
+    Get-ChildItem -LiteralPath $prepared.Directory -File | Copy-Item -Destination $originalBackup
     $restore=Resolve-XoneRestoreDriver $fixture $saved
     Check ($restore.Repaired -and $script:staged -eq 1 -and $saved.InfName -eq 'oem1.inf') 'Fallback mutated original state or did not stage'
     Check ($restore.State.InfName -eq 'oem999.inf' -and $restore.State.UpperFilters.Value[1] -eq 'retained-filter') 'Fallback lost registry ownership snapshots'
     Write-XoneJson (Join-Path $fixture 'work/binding-state.json') $restore.State
     [void](Assert-XoneRecovery $fixture $instance)
-    [void](Invoke-XonePnputil @('/export-driver','oem999.inf',(Get-XoneRecoveryBackupRoot $fixture $restore.State)))
-    [void](Assert-XoneRecovery $fixture $instance) # A subsequent Bind export does not duplicate the package.
+    [void](Assert-XoneRecovery $fixture $instance) # Repeated validation reuses the original package without another export.
     $again=Resolve-XoneRestoreDriver $fixture $restore.State
     Check (-not $again.Repaired -and $script:staged -eq 1) 'Verified published driver was unnecessarily staged again'
     $destination=Join-Path $fixture 'migrated'

@@ -35,13 +35,15 @@ Core::Stats bursty_render_stream(std::span<const std::chrono::nanoseconds> gaps,
     Core c(p,true);connect(c,start);c.radio(4,1,mic,start);
     uint32_t seq=1000;for(unsigned n=0;n<queue_depth;++n)c.submit(render(seq++,8,5),start);
     auto tx=take(c);auto completion=callback_delay+0ns;auto rx=gaps.front(),at=0ns;
-    size_t gap=1;unsigned iterations=0;auto last_sent=0ns;
+    size_t gap=1;unsigned iterations=0;auto last_sent=0ns;unsigned rx_sequence=static_cast<unsigned>(batch)%255+1;
     for(;;){
         require(++iterations<100000);
         auto next=std::min(rx,completion);
         if(const auto wake=c.wake_at(start+at))next=std::min(next,std::max(at+1ns,std::chrono::duration_cast<std::chrono::nanoseconds>(*wake-start)));
         at=next+((iterations%17==0)?dispatch_jitter:0us);if(at>=30s)break;
-        while(rx<=at){c.radio(4,1,mic,start+at,start+rx);rx+=gaps[gap++%gaps.size()];}
+        while(rx<=at){
+            for(size_t n=0;n<batch;++n){mic[n*(mic.size()/batch)+2]=static_cast<uint8_t>(rx_sequence);rx_sequence=rx_sequence%255+1;}
+            c.radio(4,1,mic,start+at,start+rx);rx+=gaps[gap++%gaps.size()];}
         if(completion<=at){completion=60s;c.complete(1,tx.token,0,start+at);}
         c.tick(start+at);
         // Windows keeps eight ISO requests queued with observed peaks at ten.
@@ -317,13 +319,14 @@ int main(){try{
     }
     for(const auto rx_period:{8050us,7950us}){
         Core c(profile2024,true);connect(c,now);
+        auto rx_mic=mic;unsigned rx_sequence=1;
         auto rx=0ns,usb=0ns,at=0ns;uint32_t seq=1000;unsigned iterations=0;
         while(at<80s){
             require(++iterations<100000);
             auto next=std::min(rx,usb);
             if(const auto wake=c.wake_at(now+at))next=std::min(next,std::max(at+1ns,std::chrono::duration_cast<std::chrono::nanoseconds>(*wake-now)));
             at=next;if(at>=80s)break;
-            if(rx==at){c.radio(4,1,mic,now+at);rx+=rx_period;}
+            if(rx==at){rx_mic[2]=static_cast<uint8_t>(rx_sequence);rx_sequence=rx_sequence%255+1;c.radio(4,1,rx_mic,now+at);rx+=rx_period;}
             if(usb==at){c.submit(render(seq++,8,5),now+at);usb+=8000us;}
             c.tick(now+at);
             for(auto &tx:c.outbound())c.complete(1,tx.token,0,now+at);

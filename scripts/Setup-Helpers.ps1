@@ -2,6 +2,7 @@
 # Shared by the first-run UI and the uninstall guard. No action on dot-source.
 . (Join-Path $PSScriptRoot 'Device-Config.ps1')
 . (Join-Path $PSScriptRoot 'Stock-Driver.ps1')
+. (Join-Path $PSScriptRoot 'Recovery-State.ps1')
 $script:XoneFirmwareHash='48084d9fa53b9bb04358f3bb127b7495dc8f7bb0b3ca1437bd24ef2b6eabdf66'
 $script:XoneFirmwareCabHash='65736a84ff4036645b8f8ec602bed91ab6353019c9cb3233decab9feec0f6f04'
 $script:XoneUsbipHash='38cad6d4432b52d5bb9409d9ad03b72fdffc4ada4cd3a48fbeca1a2752a8518a'
@@ -42,10 +43,10 @@ function Read-XoneJson([string]$Path){
     }catch [IO.IOException]{return $null}
     finally{if($reader){$reader.Dispose()}elseif($stream){$stream.Dispose()}}
 }
-function Write-XoneJson([string]$Path,$Value){
+function Write-XoneJson([string]$Path,$Value,[int]$Depth=10){
     [void][IO.Directory]::CreateDirectory((Split-Path -Parent $Path))
     $temporary=$Path+'.tmp'
-    [IO.File]::WriteAllText($temporary,($Value | ConvertTo-Json -Depth 10),[Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText($temporary,($Value | ConvertTo-Json -Depth $Depth),[Text.UTF8Encoding]::new($false))
     if([IO.File]::Exists($Path)){[IO.File]::Replace($temporary,$Path,[NullString]::Value)}else{[IO.File]::Move($temporary,$Path)}
 }
 function Quote-XonePath([string]$Value){
@@ -72,8 +73,11 @@ function Stop-XoneBridge([string]$Root){
     if($state -and (Test-XoneProcess $state.Radio)){throw 'The radio process is still running. Inspect the private work logs before continuing.'}
 }
 function Assert-XoneRadioIdle {
-    $running=@(Get-CimInstance Win32_Process -Filter "Name = 'xone-probe.exe' OR Name = 'xone-probe-cpp.exe' OR Name = 'xone-native.exe'" | Where-Object {$_.CommandLine -match '(?i)\b(run|controller-test|radio-test)\b'})
-    if($running.Count){throw 'Another xone radio session is running. Stop that session before configuring this installation.'}
+    $running=@(Get-CimInstance Win32_Process -Filter "Name = 'xone-background.exe' OR Name = 'xone-probe.exe' OR Name = 'xone-probe-cpp.exe' OR Name = 'xone-native.exe'" | Where-Object {
+        if($_.Name -eq 'xone-background.exe'){return $_.CommandLine -notmatch '(?i)\s--(?:status|stop|validate-config)\s*$'}
+        return $_.CommandLine -match '(?i)\b(run|controller-test|radio-test)\b'
+    })
+    if($running.Count){throw 'Another xone host or radio session is running. Stop that session before configuring this installation.'}
 }
 function Stop-XoneManagedBridge([string]$Root){
     $scriptPath=Join-Path $Root 'scripts/Run-MaintainedBridge.ps1'
@@ -119,6 +123,10 @@ function Get-XoneDownload([string]$Url,[string]$Path,[string]$Hash=''){
 }
 function Invoke-XonePnputil([string[]]$Arguments){
     & (Get-XoneSystemTool 'pnputil.exe') @Arguments | Out-Host
+    return $LASTEXITCODE
+}
+function Invoke-XoneBindingHelper([string]$Binder,[string]$Action,[string]$InstanceId,[string]$Inf,[string]$Section){
+    & $Binder $Action --instance $InstanceId --inf $Inf --section $Section | Out-Host
     return $LASTEXITCODE
 }
 function Get-XoneDeviceService([string]$InstanceId){
@@ -221,36 +229,16 @@ function Set-XoneBridgeBackend([string]$Root,[ValidateSet('cpp','python')][strin
 }
 function Get-XoneRecoveryInf($State){return (Join-Path (Join-Path $env:windir 'INF') $State.InfName)}
 function Assert-XoneRecovery([string]$Root,[string]$InstanceId){
-    $saved=Read-XoneJson (Join-Path $Root 'work/binding-state.json')
-    if(-not (Test-XoneStockBinding $saved) -or $saved.InstanceId -ne $InstanceId){
-        throw 'Driver recovery data is missing or belongs to another adapter. Keep the previous installation and transfer its matching binding-state.json and driver-backup before retrying Setup.'
-    }
-    foreach($name in @('UpperFilters','InterfaceGuids')){
-        if($saved.$name.Present -isnot [bool] -or -not $saved.$name.PSObject.Properties['Value']){throw 'Driver recovery registry snapshots are incomplete. Keep the original backup and retry Setup.'}
-    }
-    $backupRoot=Get-XoneRecoveryBackupRoot $Root $saved
-    if(-not [IO.Directory]::Exists($backupRoot)){throw 'The driver-backup folder is missing. Keep the previous installation and transfer its recovery backup before retrying Setup.'}
-    # OneDrive placeholders also have ReparsePoint; only actual filesystem links
-    # redirect a backup outside its folder. Read/hash operations hydrate cloud files.
-    if((Get-Item -LiteralPath $backupRoot -Force).LinkType -in @('SymbolicLink','Junction')){throw 'A linked driver-backup folder is not accepted.'}
-    $items=@(Get-ChildItem -LiteralPath $backupRoot -Recurse -Force)
-    if(@($items | Where-Object {$_.LinkType -in @('SymbolicLink','Junction')}).Count){throw 'Links are not accepted inside driver recovery backups.'}
-    $package=Get-XoneAdapterPackage $InstanceId
-    if(-not @($items | Where-Object {-not $_.PSIsContainer -and $_.Name -eq $package.Catalog}).Count -or
-       -not @($items | Where-Object {-not $_.PSIsContainer -and $_.Extension -eq '.sys'}).Count){throw 'The saved driver catalog or driver binary is missing. Keep the original driver backup and retry Setup.'}
-    $infs=@($items | Where-Object {-not $_.PSIsContainer -and $_.Name -eq $package.Inf})
-    $installedInf=Get-XoneRecoveryInf $saved
-    if($infs.Count -ne 1 -or -not [IO.File]::Exists($installedInf) -or
-       (Get-FileHash -LiteralPath $infs[0].FullName -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $installedInf -Algorithm SHA256).Hash){
-        throw 'The saved Microsoft driver package could not be verified against its installed INF. Keep the recovery backup and repair it before retrying Setup.'
-    }
-    if($saved.BackupInfSHA256 -and (Get-FileHash -LiteralPath $installedInf -Algorithm SHA256).Hash.ToLowerInvariant() -ne $saved.BackupInfSHA256){throw 'The recovery package does not match its recorded INF hash.'}
-    return $saved
+    return (Sync-XoneRecoveryState $Root $InstanceId -Update)
 }
 function Copy-XoneRecovery([string]$OldRoot,[string]$Root,[string]$InstanceId){
     $target=Join-Path $Root 'work/binding-state.json'
-    if([IO.File]::Exists($target)){[void](Assert-XoneRecovery $Root $InstanceId);return}
-    $saved=Assert-XoneRecovery $OldRoot $InstanceId
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $target))
+    Assert-XoneRecoveryTree (Split-Path -Parent $target)
+    $lease=[IO.FileStream]::new(($target+'.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+    try{
+    if([IO.File]::Exists($target)){[void](Sync-XoneRecoveryState $Root $InstanceId -Update -Lease $lease);return}
+    $saved=Sync-XoneRecoveryState $OldRoot $InstanceId
     $source=[IO.Path]::GetFullPath((Get-XoneRecoveryBackupRoot $OldRoot $saved)).TrimEnd('\')+'\'
     $destination=Get-XoneRecoveryBackupRoot $Root $saved
     if([IO.Directory]::Exists($destination)){
@@ -265,10 +253,15 @@ function Copy-XoneRecovery([string]$OldRoot,[string]$Root,[string]$InstanceId){
         if((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $newPath -Algorithm SHA256).Hash){throw 'Recovery copy differs from an existing backup; no metadata was replaced.'}
     }
     # Publish the registry/binding snapshots only after every backup file is safe.
-    Write-XoneJson $target $saved
-    [void](Assert-XoneRecovery $Root $InstanceId)
+    $temporary=$target+'.'+[guid]::NewGuid().ToString('N')+'.tmp'
+    try{
+        Write-XoneJson $temporary $saved -Depth 100
+        [IO.File]::Move($temporary,$target)
+    }finally{if([IO.File]::Exists($temporary)){[IO.File]::Delete($temporary)}}
+    [void](Sync-XoneRecoveryState $Root $InstanceId -Update -Lease $lease)
+    }finally{$lease.Dispose()}
 }
-function Initialize-XoneApplication([string]$Root,[string]$InstanceId,[switch]$AllowPendingRestart){
+function Initialize-XoneApplication([string]$Root,[string]$InstanceId,[switch]$AllowPendingRestart,[switch]$PreserveStockMode){
     $restartMarker=Join-Path $Root 'work/setup-restart-required.json'
     if([IO.File]::Exists($restartMarker)){
         # A completed Windows reboot must not force every later upgrade to reboot.
@@ -284,20 +277,21 @@ function Initialize-XoneApplication([string]$Root,[string]$InstanceId,[switch]$A
         if($config.AdapterInstanceId -and $config.AdapterInstanceId -ne $InstanceId){throw 'This configuration belongs to a different adapter. Select it or use Advanced settings.'}
     }
     $script:XoneSetupStage='RecoveryValidation'
-    if((Get-XoneDeviceService $InstanceId) -eq 'WinUSB'){[void](Assert-XoneRecovery $Root $InstanceId)}
+    if([IO.File]::Exists((Join-Path $Root 'work/binding-state.json')) -or (Get-XoneDeviceService $InstanceId) -eq 'WinUSB'){[void](Assert-XoneRecovery $Root $InstanceId)}
     $script:XoneSetupStage='StopExistingBridge'
     Stop-XoneManagedBridge $Root;Assert-XoneRadioIdle
     Initialize-XonePrerequisites $Root -AllowPendingRestart:$AllowPendingRestart
     $service=Initialize-XoneStockDriver $Root $InstanceId
     $package=Get-XoneAdapterPackage $InstanceId
     $switched=$false
-    if($service -eq $package.Service){
+    $stockMode=[bool]($PreserveStockMode -and $config -and $service -eq $package.Service)
+    if($service -eq $package.Service -and -not $stockMode){
         $script:XoneSetupStage='WinusbBinding'
         & (Join-Path $Root 'scripts/Switch-WinUSB.ps1') -Mode Bind -InstanceId $InstanceId
         $switched=$true
-    }elseif($service -ne 'WinUSB'){throw 'Adapter preparation did not select the expected driver.'}
+    }elseif($service -ne 'WinUSB' -and -not $stockMode){throw 'Adapter preparation did not select the expected driver.'}
     $script:XoneSetupStage='RecoveryValidation'
-    [void](Assert-XoneRecovery $Root $InstanceId)
+    if(-not $stockMode -or [IO.File]::Exists((Join-Path $Root 'work/binding-state.json'))){[void](Assert-XoneRecovery $Root $InstanceId)}
     $reconnect=$false
     if($switched){
         $script:XoneSetupStage='AdapterRestart'
@@ -306,12 +300,14 @@ function Initialize-XoneApplication([string]$Root,[string]$InstanceId,[switch]$A
         if($restartCode -eq 3010){Write-XoneJson (Join-Path $Root 'work/setup-restart-required.json') @{Required=$true;Reason='Adapter driver installation'};if(-not $AllowPendingRestart){throw 'Windows requires a restart to finish adapter setup.'}}
     }
     $script:XoneSetupStage='SaveAdapterConfiguration'
-    if(-not $config){$config=[pscustomobject]@{Version=1;AdapterInstanceId=$InstanceId;BridgeBackend='cpp';Devices=@()}}
-    $config.AdapterInstanceId=$InstanceId
-    if(-not $config.BridgeBackend){$config | Add-Member -NotePropertyName BridgeBackend -NotePropertyValue cpp -Force}
-    Write-XoneJson $path $config
-    Write-XoneJson (Join-Path $Root 'work/application-setup.json') @{Complete=$true;ReconnectRequired=$reconnect;UpdatedUtc=[datetime]::UtcNow.ToString('o')}
-    return [pscustomobject]@{ReconnectRequired=$reconnect}
+    if(-not $config){
+        Write-XoneJson $path @{Version=1;AdapterInstanceId=$InstanceId;BridgeBackend='cpp';AutoDetect=$true;Devices=@()}
+    }elseif(-not $config.AdapterInstanceId){
+        $config | Add-Member -NotePropertyName AdapterInstanceId -NotePropertyValue $InstanceId -Force
+        Write-XoneJson $path $config
+    }
+    Write-XoneJson (Join-Path $Root 'work/application-setup.json') @{Complete=$true;ReconnectRequired=$reconnect;StockMode=$stockMode;UpdatedUtc=[datetime]::UtcNow.ToString('o')}
+    return [pscustomobject]@{ReconnectRequired=$reconnect;StockMode=$stockMode}
 }
 function Move-XonePreviousInstallation([string]$Root){
     $preferences=Read-XoneJson (Join-Path $Root 'config/app.local.json')
@@ -343,6 +339,15 @@ function Move-XonePreviousInstallation([string]$Root){
     $state=Read-XoneJson (Join-Path $oldRoot 'work/maintenance-status.json');$deadline=[datetime]::UtcNow.AddSeconds(35)
     while($state -and (Test-XoneProcess $state.Process) -and [datetime]::UtcNow -lt $deadline){Start-Sleep -Milliseconds 200}
     if($state -and (Test-XoneProcess $state.Process)){throw 'The previous installation did not stop; its recovery data is intact.'}
+    Assert-XoneRadioIdle
+    $oldPairing=Join-Path $oldRoot 'config/paired-devices.local.json'
+    $newPairing=Join-Path $Root 'config/paired-devices.local.json'
+    if([IO.File]::Exists($oldPairing)){
+        if(-not [IO.File]::Exists($newPairing)){[IO.File]::Copy($oldPairing,$newPairing,$false)}
+        if((Get-FileHash -LiteralPath $oldPairing).Hash -ne (Get-FileHash -LiteralPath $newPairing).Hash){
+            throw 'The previous installation has different pairing data. Keep both files and upgrade in the original directory.'
+        }
+    }
     Stop-ScheduledTask -TaskName $task.TaskName -ErrorAction SilentlyContinue
     Unregister-ScheduledTask -TaskName $task.TaskName -Confirm:$false
 }
@@ -392,7 +397,12 @@ function Restore-XoneForRemoval([string]$Root){
     Assert-XonePanelClosed $Root
     Stop-XoneBridge $Root
     $state=Read-XoneJson (Join-Path $Root 'work/binding-state.json')
-    if(-not $state){return}
+    if(-not $state){
+        if([IO.File]::Exists((Join-Path $Root 'work/binding-state.json'))){throw 'Unreadable recovery metadata; uninstall refused.'}
+        return
+    }
+    $config=Read-XoneJson (Join-Path $Root 'config/devices.local.json')
+    if(-not $config.AdapterInstanceId -or $config.AdapterInstanceId -ne $state.InstanceId){throw 'Uninstall recovery does not match the configured adapter.'}
     $device=Get-PnpDevice -InstanceId $state.InstanceId -PresentOnly -ErrorAction SilentlyContinue
     if(-not $device){throw 'Connect the adapter to its original USB port so its stock driver can be restored before uninstalling.'}
     $service=(Get-PnpDeviceProperty -InstanceId $state.InstanceId -KeyName DEVPKEY_Device_Service).Data
@@ -402,6 +412,7 @@ function Restore-XoneForRemoval([string]$Root){
         $service=(Get-PnpDeviceProperty -InstanceId $state.InstanceId -KeyName DEVPKEY_Device_Service).Data
     }
     if($service -ne (Get-XoneAdapterPackage $state.InstanceId).Service){throw 'Stock driver restoration is not verified. Keep this installation and its recovery data.'}
+    [void](Assert-XoneRecovery $Root $state.InstanceId)
 }
 function Assert-XonePanelClosed([string]$Root){
     foreach($name in @('control-panel.lock','mode-switch.lock')){

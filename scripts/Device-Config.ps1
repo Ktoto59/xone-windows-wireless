@@ -24,6 +24,7 @@ function Get-XoneAdapterPackage([string]$InstanceId){
 }
 function Test-XoneStockBinding($State){
     if(-not $State -or -not (Test-XoneAdapterInstance $State.InstanceId)){return $false}
+    if($State.BackupInfSHA256 -and [string]$State.BackupInfSHA256 -notmatch '^[a-fA-F0-9]{64}$'){return $false}
     $package=Get-XoneAdapterPackage $State.InstanceId
     return $State.Service -eq $package.Service -and $State.InfName -match '^oem\d+\.inf$' -and $State.Section -eq $package.Section
 }

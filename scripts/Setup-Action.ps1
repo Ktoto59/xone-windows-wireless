@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param([Parameter(Mandatory=$true)][ValidateSet('Prepare','Bind','Restore','Remove','Upgrade','Start','Stop','SwitchToBridge','SwitchToStock','Discover','AutomaticEnable','AutomaticDisable','AutomaticSetup','UseCpp','UsePython','Configure','Enroll','InitializePreferences','ConfigureStartup')][string]$Action,
       [string]$InstanceId='',[string]$ResultPath='',[string]$DiscoveryPath='',[string]$Profile='',
-      [ValidateSet('on','off')][string]$Startup='on')
+      [ValidateSet('on','off')][string]$Startup='on',[switch]$AfterSetup)
 if([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess){
     # An x86 installer/shell can launch x86 PowerShell even on x64 Windows.
     # Relaunch before dependency discovery, module imports or driver operations.
@@ -34,26 +34,31 @@ try{
     try{Start-Transcript -LiteralPath $taskTranscriptPath -Force | Out-Null;$taskTranscriptStarted=$true}catch{}
     . (Join-Path $PSScriptRoot 'Setup-Helpers.ps1')
     switch($Action){
-        InitializePreferences {Write-XoneJson (Join-Path $taskRoot 'config/app.local.json') @{Version=1;AutoStart=($Startup -eq 'on');OwnerSid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value}}
+        InitializePreferences {
+            $path=Join-Path $taskRoot 'config/app.local.json'
+            $owner=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+            $preferences=Read-XoneJson $path
+            if(-not $preferences){$preferences=[pscustomobject]@{Version=1;OwnerSid=$owner}}
+            if($preferences.OwnerSid -ne $owner){throw 'Run Setup as the Windows user who installed xone Wireless.'}
+            $preferences | Add-Member -NotePropertyName AutoStart -NotePropertyValue ($Startup -eq 'on') -Force
+            Write-XoneJson $path $preferences
+        }
         Prepare {Initialize-XonePrerequisites $taskRoot}
         Configure {$taskResult.ReconnectRequired=(Initialize-XoneApplication $taskRoot $InstanceId).ReconnectRequired}
         AutomaticSetup {
             $script:XoneSetupStage='PreviousInstallation'
             Move-XonePreviousInstallation $taskRoot
             $script:XoneSetupStage='AdapterSetup'
-            $taskResult.ReconnectRequired=(Initialize-XoneApplication $taskRoot $InstanceId -AllowPendingRestart).ReconnectRequired
-            $script:XoneSetupStage='SaveAutomaticConfiguration'
-            $path=Join-Path $taskRoot 'config/devices.local.json';$config=Read-XoneJson $path
-            $config | Add-Member -NotePropertyName AutoDetect -NotePropertyValue $true -Force
-            $config | Add-Member -NotePropertyName BridgeBackend -NotePropertyValue cpp -Force
-            Write-XoneJson $path $config
-            $preferences=Read-XoneJson (Join-Path $taskRoot 'config/app.local.json');if(-not $preferences){$preferences=[pscustomobject]@{Version=1;AutoStart=$true;OwnerSid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value}};Write-XoneJson (Join-Path $taskRoot 'config/app.local.json') $preferences
+            $setup=Initialize-XoneApplication $taskRoot $InstanceId -AllowPendingRestart -PreserveStockMode
+            $taskResult.ReconnectRequired=$setup.ReconnectRequired
+            $taskResult.StockMode=$setup.StockMode
         }
         ConfigureStartup {
             $script:XoneSetupStage='StartupRegistration'
             $preferences=Read-XoneJson (Join-Path $taskRoot 'config/app.local.json')
             if(-not $preferences -or $preferences.AutoStart -isnot [bool]){throw 'Installation startup preferences are missing or invalid.'}
-            if($preferences.AutoStart){& (Join-Path $PSScriptRoot 'Set-AutomaticBridge.ps1') -Mode Enable -NoStart}
+            $setup=Read-XoneJson (Join-Path $taskRoot 'work/application-setup.json')
+            if($preferences.AutoStart -and -not $setup.StockMode){& (Join-Path $PSScriptRoot 'Set-AutomaticBridge.ps1') -Mode Enable -NoStart}
             else{& (Join-Path $PSScriptRoot 'Set-AutomaticBridge.ps1') -Mode Disable}
         }
         Enroll {Add-XoneApplicationDevice $taskRoot $InstanceId $Profile}
@@ -67,8 +72,9 @@ try{
             & (Join-Path $PSScriptRoot 'Switch-WinUSB.ps1') -Mode Restore -InstanceId $InstanceId
         }
         Remove {& (Join-Path $PSScriptRoot 'Set-AutomaticBridge.ps1') -Mode Disable;Restore-XoneForRemoval $taskRoot}
-        Upgrade {Assert-XonePanelClosed $taskRoot;Stop-XoneManagedBridge $taskRoot}
+        Upgrade {Assert-XonePanelClosed $taskRoot;Stop-XoneManagedBridge $taskRoot;Assert-XoneRadioIdle}
         Start {
+            if($AfterSetup -and (Read-XoneJson (Join-Path $taskRoot 'work/application-setup.json')).StockMode){break}
             $usbip=Get-XoneUsbipStatus
             if(-not $usbip.Ready){throw 'Prepare USBip before starting the bridge.'}
             if(-not (Test-XoneFirmware $taskRoot)){throw 'Prepare the adapter firmware first.'}

@@ -111,7 +111,11 @@ public:
     }
 };
 inline std::unique_ptr<DiagnosticJournal> diagnostic_journal;
+#ifdef XONE_DISABLE_VERBOSE_TRACE
+inline constexpr bool diagnostic_verbose=false;
+#else
 inline bool diagnostic_verbose=false;
+#endif
 inline void initialize_diagnostics(const std::string &role,const std::filesystem::path &directory={})noexcept{
 #ifdef XONE_DISABLE_DIAGNOSTICS
     (void)role;(void)directory;
@@ -125,7 +129,9 @@ inline void initialize_diagnostics(const std::string &role,const std::filesystem
             wchar_t exe[32768]{};const auto n=GetModuleFileNameW(nullptr,exe,32768);if(!n || n>=32768)return;
             auto root=std::filesystem::path(exe).parent_path().parent_path();if(root.filename()==L"outputs")root=root.parent_path();path=root/L"work/diagnostics/cpp";
         }
+#ifndef XONE_DISABLE_VERBOSE_TRACE
         wchar_t verbose[4]{};diagnostic_verbose=GetEnvironmentVariableW(L"XONE_CPP_TRACE",verbose,4)==1 && verbose[0]==L'1';
+#endif
         diagnostic_journal=std::make_unique<DiagnosticJournal>(path,role,DiagnosticJournal::Limits{});
         diagnostic_journal->event("process_started",{{"verbose",diagnostic_verbose}});
     }catch(...){}

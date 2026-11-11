@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "winusb_transport.hpp"
+#include "audio_trace.hpp"
 #include "adapter_catalog.hpp"
 #include "diagnostic_log.hpp"
 #include <setupapi.h>
@@ -196,6 +197,7 @@ UsbTransmitResult WinUsbTransport::write_async(std::span<const uint8_t> packet,s
     if(!operation.hEvent)return usb_write_failure(GetLastError());
     struct Event{HANDLE h;~Event(){CloseHandle(h);}} event{operation.hEvent};
     // The caller owns packet storage until completion/cancellation is drained.
+    audio_trace_usb_submit(packet.size());
     const BOOL immediate=WinUsb_WritePipe(usb_,4,const_cast<PUCHAR>(packet.data()),static_cast<ULONG>(packet.size()),nullptr,&operation);
     if(!immediate){const auto error=GetLastError();if(error!=ERROR_IO_PENDING)return usb_write_failure(error,stop.stop_requested());}
     ULONG transferred=0;

@@ -5,25 +5,16 @@ See [INSTALL.md](INSTALL.md) for the end-user workflow.
 The runtime package contains three executables (`xone-background.exe`,
 `xone-probe-cpp.exe`, installation-only `xone-bind.exe`), setup/removal scripts,
 licenses and short documentation. Device profiles are compiled into the radio
-binary. The development runtime also includes four unchanged Microsoft CABs in
-`drivers/stock`, with pinned hashes and catalog verification. They include the
-stock drivers and their adapter firmware. Python, research probes, source trees,
-private driver backups, physical addresses and captures are excluded.
+binary. The public packages exclude vendor CABs and firmware, Python, research
+probes, private configurations and captured data.
 
-On a fresh Windows 11 x64 installation, Setup uses the bundled Microsoft CAB
-for the selected adapter model, verifies its catalog, installs the missing stock
-driver, saves recovery metadata and selects inbox WinUSB. Verified adapter RAM
-firmware and the pinned signed USBip client/virtual bus are prepared automatically.
-An incomplete installation of the tested USBip version is repaired by Setup.
-The application uses a static C/C++ runtime and Windows inbox GIP/audio drivers;
-Python, Visual C++ Redistributable, Accessories and build tools are not prerequisites.
-Internet access and UAC approval are required for missing downloaded components.
-The separate USBip dependency can still require a download. Stock-driver recovery
-uses local payloads without downloading; if the saved OEM INF was removed, it
-stages the verified bundled package, exports it to a hash-scoped recovery folder
-and binds only the selected adapter. Original per-device registry snapshots remain
-required. Source archives stay free of Microsoft binaries; runtime manifest flags
-identify the bundled Microsoft drivers and firmware explicitly.
+On Windows 11 x64, Setup fetches missing prerequisites from their pinned
+upstream locations, checks hashes and signatures, and selects inbox WinUSB for
+a new installation. Updates retain a valid WinUSB or Microsoft stock binding.
+Recovery uses the original verified driver backup and per-device registry
+snapshots, including after Windows renumbers an OEM INF. The runtime uses the
+static C/C++ runtime and inbox GIP/audio drivers. Internet access is required if
+dependencies are missing, and setup requests UAC.
 A Windows-requested reboot is reported by Setup; the registered host starts at
 sign-in after reboot, without requiring manual dependency commands.
 
@@ -41,13 +32,11 @@ an on-demand task without a sign-in trigger.
 The shipped setup scripts run automatically inside the installation workflow;
 users do not have to execute them separately. Progress text identifies saving
 preferences, preparing the adapter, applying startup settings and starting the
-bridge. Development Setup alpha.6.1 adds Start/Stop mode-switching shortcuts and
-an uninstall shortcut. Start selects WinUSB and requests the limited host task;
+bridge. Setup adds Start/Stop mode-switching shortcuts and an uninstall shortcut. Start selects WinUSB and requests the limited host task;
 Stop restores the owned Microsoft driver and pauses automatic startup until Start
 is used again. The saved sign-in preference is retained. Driver changes request
 UAC; the native runtime and sign-in task remain unelevated. See
 [mode switching](INSTALL.md#switch-between-the-bridge-and-the-microsoft-driver).
-Published alpha.6 shortcuts only start/stop the process.
 
 The radio child is owned through a Windows job. Runtime USBip ports and process
 identities belong to that host; removal does not kill arbitrary Python processes
@@ -63,16 +52,12 @@ Use Windows x64, Visual Studio C++ Build Tools, a Windows SDK and Inno Setup:
 .\scripts\Build-Installer.ps1 -IsccPath 'C:\path\to\ISCC.exe'
 ```
 
-The builder compiles release binaries into `outputs/appliance-release` with
-`XONE_DISABLE_DIAGNOSTICS`: no C++ journal writer, anomaly files, journal health
-files or packet tracing, even when diagnostic environment overrides are present.
-Maintenance results/transcripts and persistent configuration/recovery backups
-remain. The native runtime uses shared memory and Windows events for operational
-state and stop commands; it creates no periodic state files. See [RUNTIME-IO.md](RUNTIME-IO.md).
-Use `-EnableDiagnostics` to build a diagnostic installer into
-`outputs/appliance-candidate`; ordinary `Build-Appliance.cmd` development builds
-retain diagnostics. `Build-Appliance.cmd --no-diagnostics <output-directory>`
-can also build a separate release candidate without replacing a running copy.
+The default builder uses `Build-Appliance.cmd --release outputs\appliance-release`
+with P6, disabled AudioTrace and disabled verbose packet tracing. It keeps
+bounded lifecycle and anomaly journals, shared-memory state and operational
+counters. Maintenance results and recovery backups remain local.
+`-EnableDiagnostics` selects a development build, with explicit profile and
+trace settings. `Build-Appliance.cmd --no-diagnostics` disables journals as well.
 The appliance builder also builds the binding helper into that same directory.
 All three runtime EXEs and Setup embed the shared [application icon](../assets/branding/README.md).
 `-SkipBuild -LauncherDir <directory>` packages
@@ -80,13 +65,10 @@ explicit, already tested binaries. Use a fresh version/staging directory; the
 builder refuses to overwrite an existing package stage.
 
 Artifacts in `dist/` are Setup EXE, minimal runtime ZIP and corresponding source
-ZIP. Source packaging includes tracked and new non-ignored source files, all
-developer scripts and documentation, including historical release notes. The
-installed payload still uses its separate explicit allowlist. Each ZIP has a hash
-manifest with base commit and whether
-the working tree was modified; a modified checkout is not represented as an exact
-build of its base commit. The source ZIP must accompany distribution of this GPL
-candidate. No firmware or Microsoft driver binaries are redistributed.
+ZIP. Run the packager from a clean Git checkout of the release commit. The
+runtime uses an explicit allowlist. Each ZIP contains a manifest with the commit
+and SHA-256 for its files. Distribute the corresponding source ZIP with the GPL
+runtime. The public packages exclude Microsoft driver and firmware binaries.
 
 ## Validation boundaries
 

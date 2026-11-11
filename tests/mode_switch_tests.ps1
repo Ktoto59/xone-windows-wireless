@@ -13,6 +13,8 @@ function Get-PnpDevice {param($InstanceId,[switch]$PresentOnly,$ErrorAction)
     if(-not $modeMock.Present){if($ErrorAction -eq 'Stop'){throw 'Adapter is unplugged'};return $null}
     return [pscustomobject]@{InstanceId=$adapterId;Status=$modeMock.Status}
 }
+# Lifecycle suite isolates package proof; recovery_renumbering_tests exercises it with authentic CABs.
+function Sync-XoneRecoveryState($Root,$InstanceId,[switch]$Update){return (Read-XoneJson (Join-Path $Root 'work/binding-state.json'))}
 function Get-XoneDeviceService([string]$InstanceId){return $modeMock.Service}
 function Test-XoneFirmware([string]$Root){return $modeMock.Firmware}
 function Get-XoneUsbipStatus {return @{Ready=$modeMock.Usbip}}
