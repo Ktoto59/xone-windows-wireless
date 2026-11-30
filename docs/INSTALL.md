@@ -120,7 +120,8 @@ Default directory: `%LOCALAPPDATA%\Programs\xone-windows-wireless`.
 Private settings are under `config/*.local.json`; setup results and driver recovery
 data remain under `work/`. Current native runtime status/counters use shared memory
 and events, with no periodic state-file writes. Query the running installation with
-`scripts/Get-ControllerStatus.ps1 -Json`. RC.7 keeps bounded local lifecycle and error journals. Packet tracing is disabled in the production build. Do not publish complete `work/` or `config/`
+`scripts/Get-ControllerStatus.ps1 -Json`. RC.8 production builds keep live
+diagnostics in shared memory. Do not publish complete `work/` or `config/`
 directories: they can contain addresses, instance IDs and local paths. Normal
 operation records no audio.
 

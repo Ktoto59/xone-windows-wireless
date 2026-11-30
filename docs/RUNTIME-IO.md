@@ -56,7 +56,8 @@ metadata stays in RAM during operation and is saved after radio shutdown. Runtim
 state and counters disappear on process exit. Installer/removal results remain
 on disk; legacy Python/debug sessions may explicitly request file captures.
 
-RC.7 keeps bounded lifecycle and error journals and compiles out packet tracing.
+The RC.8 release profile disables lifecycle and error journals, periodic health
+files, AudioTrace and packet tracing. Development builds can write journals.
 Explicit development `--status-file`/`--stop-file` remain supported, but the native host
 does not pass them. Legacy installed versions retain their file-based controls;
 the setup helpers select the memory protocol only when the built runtime provides

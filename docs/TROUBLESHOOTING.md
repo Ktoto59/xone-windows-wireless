@@ -43,7 +43,8 @@ The adapter belongs to WinUSB while this bridge runs. Old devices cannot bypass
 it through the stock wireless driver on the same physical adapter. USBip remains
 in the virtual USB transport; replacing Python with C++ does not remove USBip.
 
-RC.7 keeps bounded JSONL lifecycle and error journals under
+RC.8 release builds expose live status through `scripts/Get-ControllerStatus.ps1 -Json`.
+RC.7 and diagnostic builds keep bounded JSONL lifecycle and error journals under
 `work/diagnostics/cpp`. `anomalies-*.jsonl` contains errors, audio loss, stalled
 writes and recovery requests; `cpp-*.jsonl` also contains ordinary lifecycle
 events. Records share process-local sequence numbers, UTC/monotonic time, process,

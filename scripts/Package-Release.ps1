@@ -1,11 +1,24 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 [CmdletBinding()]
 param([ValidatePattern('^\d+\.\d+\.\d+(?:-[a-z0-9.]+)?$')][string]$Version='0.1.0-rc.8',
-      [string]$LauncherDir='')
+      [string]$LauncherDir='',[switch]$EnableDiagnostics)
 $ErrorActionPreference='Stop'
 $taskRoot=Split-Path -Parent $PSScriptRoot
 $taskStatus=@(& git -C $taskRoot status --porcelain)
 if($LASTEXITCODE -ne 0 -or $taskStatus.Count){throw 'Package from a clean Git checkout of the release commit.'}
+if(-not $LauncherDir){
+    $taskProfile=if($EnableDiagnostics){'appliance-candidate'}else{'appliance-release'}
+    $LauncherDir=Join-Path $taskRoot ('outputs/'+$taskProfile)
+}
+$taskCapabilitiesPath=Join-Path $LauncherDir 'runtime-capabilities.json'
+if(-not $EnableDiagnostics){
+    if(-not (Test-Path -LiteralPath $taskCapabilitiesPath -PathType Leaf)){throw 'Build the runtime with Build-Appliance.cmd --release before packaging.'}
+    $taskCapabilities=Get-Content -LiteralPath $taskCapabilitiesPath -Raw | ConvertFrom-Json
+    if($taskCapabilities.DefaultAudioProfile -ne 'P6' -or $taskCapabilities.PacketTrace -ne $false -or
+       $taskCapabilities.AudioTrace -ne $false -or $taskCapabilities.DiagnosticJournal -ne $false){
+        throw 'Production packaging requires a P6 release build with journals and traces disabled.'
+    }
+}
 $taskDist=Join-Path $taskRoot 'dist'
 [void][IO.Directory]::CreateDirectory($taskDist)
 $taskName='xone-windows-wireless-'+$Version+'-windows-x64'
@@ -55,13 +68,12 @@ try{
     $taskOutput=Join-Path $taskStage 'outputs'
     [void][IO.Directory]::CreateDirectory($taskOutput)
     foreach($taskBinary in @('xone-probe-cpp.exe','xone-background.exe','xone-bind.exe')){
-        $taskSource=Join-Path $taskRoot ('outputs/'+$taskBinary)
-        if($LauncherDir){$taskSource=Join-Path $LauncherDir $taskBinary}
+        $taskSource=Join-Path $LauncherDir $taskBinary
         if(-not (Test-Path -LiteralPath $taskSource)){throw ('Missing release binary: '+$taskBinary)}
         Assert-PublicReleaseBinary $taskSource
         Copy-Item -LiteralPath $taskSource -Destination $taskOutput
     }
-    if($LauncherDir -and (Test-Path -LiteralPath (Join-Path $LauncherDir 'runtime-capabilities.json'))){Copy-Item -LiteralPath (Join-Path $LauncherDir 'runtime-capabilities.json') -Destination $taskOutput}
+    if(Test-Path -LiteralPath $taskCapabilitiesPath){Copy-Item -LiteralPath $taskCapabilitiesPath -Destination $taskOutput}
     $taskCommit=(& git rev-parse HEAD).Trim()
     foreach($taskPackage in @($taskSourceStage,$taskStage)){
         $taskManifest=[ordered]@{Project='xone-windows-wireless';Version=$Version;Architecture='x64';BaseCommit=$taskCommit;WorkingTreeModified=$false;BuiltAt=[datetime]::UtcNow.ToString('o');FirmwareIncluded=$false;MicrosoftDriversIncluded=$false;PrivateConfigurationIncluded=$false;Files=@()}

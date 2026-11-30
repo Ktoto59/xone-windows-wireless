@@ -62,9 +62,10 @@ Use Windows x64, Visual Studio C++ Build Tools, a Windows SDK and Inno Setup:
 ```
 
 The default builder uses `Build-Appliance.cmd --release outputs\appliance-release`
-with P6, disabled AudioTrace and disabled verbose packet tracing. It keeps
-bounded lifecycle and anomaly journals, shared-memory state and operational
-counters. Maintenance results and recovery backups remain local.
+with P6. The release runtime disables lifecycle and anomaly journals, health
+files, AudioTrace and verbose packet tracing at compile time. Live status and
+operational counters use shared memory. Maintenance results and recovery
+backups remain local.
 `-EnableDiagnostics` selects a development build, with explicit profile and
 trace settings. `Build-Appliance.cmd --no-diagnostics` disables journals as well.
 The appliance builder also builds the binding helper into that same directory.

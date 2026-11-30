@@ -7,6 +7,7 @@ set "XONE_APPLIANCE_RELEASE="
 if not "%~1"=="" if not "%~1"=="--diagnostics" if not "%~1"=="--no-diagnostics" if not "%~1"=="--release" exit /b 2
 if "%~1"=="--release" set "XONE_APPLIANCE_RELEASE=/DXONE_DEFAULT_AUDIO_PROFILE_P6 /DXONE_DISABLE_AUDIO_TRACE /DXONE_DISABLE_VERBOSE_TRACE"
 if "%~1"=="--no-diagnostics" set "XONE_APPLIANCE_DIAGNOSTICS=/DXONE_DISABLE_DIAGNOSTICS /DXONE_DISABLE_AUDIO_TRACE"
+if "%~1"=="--release" set "XONE_APPLIANCE_DIAGNOSTICS=/DXONE_DISABLE_DIAGNOSTICS"
 if not "%~2"=="" set "XONE_APPLIANCE_OUTPUT=%~2"
 for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "XONE_APPLIANCE_VS=%%i"
 if not defined XONE_APPLIANCE_VS exit /b 1
@@ -14,6 +15,8 @@ call "%XONE_APPLIANCE_VS%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 >
 if errorlevel 1 exit /b 1
 if not exist build\appliance mkdir build\appliance
 if not exist "%XONE_APPLIANCE_OUTPUT%" mkdir "%XONE_APPLIANCE_OUTPUT%"
+if exist "%XONE_APPLIANCE_OUTPUT%\runtime-capabilities.json" del /q "%XONE_APPLIANCE_OUTPUT%\runtime-capabilities.json"
+if exist "%XONE_APPLIANCE_OUTPUT%\runtime-capabilities.json" exit /b 1
 rc /nologo /i assets\branding /fo build\appliance\app.res assets\branding\app.rc
 if errorlevel 1 exit /b 1
 cl /nologo /TC /std:c11 /O2 /W3 /wd4244 /wd4267 /D_CRT_SECURE_NO_WARNINGS /c src\mt76\mt76.c /Fobuild\appliance\mt76.obj
@@ -53,7 +56,7 @@ if errorlevel 1 exit /b 1
 "%XONE_APPLIANCE_OUTPUT%\control-media-queue-tests.exe"
 if errorlevel 1 exit /b 1
 if defined XONE_APPLIANCE_DIAGNOSTICS (
-    cl /nologo /std:c++20 /EHsc /O2 /W4 /WX /utf-8 /DNDEBUG /DXONE_DISABLE_DIAGNOSTICS /I src tests\diagnostics_disabled_tests.cpp /Fobuild\appliance\diagnostics_disabled_tests.obj /Fe"%XONE_APPLIANCE_OUTPUT%\diagnostics-disabled-tests.exe"
+    cl /nologo /std:c++20 /EHsc /O2 /W4 /WX /utf-8 /DNDEBUG %XONE_APPLIANCE_DIAGNOSTICS% %XONE_APPLIANCE_RELEASE% /I src tests\diagnostics_disabled_tests.cpp /Fobuild\appliance\diagnostics_disabled_tests.obj /Fe"%XONE_APPLIANCE_OUTPUT%\diagnostics-disabled-tests.exe"
     if errorlevel 1 exit /b 1
     "%XONE_APPLIANCE_OUTPUT%\diagnostics-disabled-tests.exe" work\disabled-journal-test-%RANDOM%-%RANDOM%
     if errorlevel 1 exit /b 1
@@ -79,8 +82,10 @@ if defined XONE_APPLIANCE_RELEASE (
     if errorlevel 1 exit /b 1
     "%XONE_APPLIANCE_OUTPUT%\audio-profile-tests.exe"
     if errorlevel 1 exit /b 1
-    > "%XONE_APPLIANCE_OUTPUT%\runtime-capabilities.json" echo {"RuntimeState":"memory-v1","DefaultAudioProfile":"P6","PacketTrace":false}
+    > "%XONE_APPLIANCE_OUTPUT%\runtime-capabilities.json" echo {"RuntimeState":"memory-v1","DefaultAudioProfile":"P6","PacketTrace":false,"AudioTrace":false,"DiagnosticJournal":false}
+) else if defined XONE_APPLIANCE_DIAGNOSTICS (
+    > "%XONE_APPLIANCE_OUTPUT%\runtime-capabilities.json" echo {"RuntimeState":"memory-v1","PacketTrace":false,"AudioTrace":false,"DiagnosticJournal":false}
 ) else (
-    > "%XONE_APPLIANCE_OUTPUT%\runtime-capabilities.json" echo {"RuntimeState":"memory-v1"}
+    > "%XONE_APPLIANCE_OUTPUT%\runtime-capabilities.json" echo {"RuntimeState":"memory-v1","PacketTrace":true,"AudioTrace":true,"DiagnosticJournal":true}
 )
 exit /b 0

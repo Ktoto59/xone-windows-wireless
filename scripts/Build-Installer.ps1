@@ -14,7 +14,7 @@ if(-not $SkipBuild){
     & (Join-Path $PSScriptRoot 'Build-Appliance.cmd') $taskBuildMode $taskLauncherDir
     if($LASTEXITCODE -ne 0){throw 'C++ background build failed.'}
 }
-& (Join-Path $PSScriptRoot 'Package-Release.ps1') -Version $Version -LauncherDir $taskLauncherDir
+& (Join-Path $PSScriptRoot 'Package-Release.ps1') -Version $Version -LauncherDir $taskLauncherDir -EnableDiagnostics:$EnableDiagnostics
 $taskStage=Join-Path $taskRoot ('dist/xone-windows-wireless-'+$Version+'-windows-x64')
 & $IsccPath ('/DAppVersion='+$Version) ('/DStageDir='+$taskStage) (Join-Path $taskRoot 'installer/xone-windows-wireless.iss')
 if($LASTEXITCODE -ne 0){throw 'Inno Setup compilation failed.'}
