@@ -16,10 +16,10 @@ private:
     NativeUsbOutput::StateSink sink_;
     AnnounceWatchdog announce_;Factory factory_;Now now_;
 public:
-    NativeDeviceRoute(uint16_t port,Bytes mac,std::wstring status,bool diagnostics,NativeUsbOutput::StateSink sink={},Now now=std::chrono::steady_clock::now,Factory factory={})
+    NativeDeviceRoute(uint16_t port,Bytes mac,std::wstring status,bool diagnostics,NativeUsbOutput::StateSink sink={},Now now=std::chrono::steady_clock::now,Factory factory={},SessionWake *session_wake=nullptr)
         :port_(port),mac_(std::move(mac)),status_(std::move(status)),diagnostics_(diagnostics),sink_(std::move(sink)),factory_(std::move(factory)),now_(std::move(now)){
         if(!now_)throw std::runtime_error("Missing route clock");
-        if(!factory_)factory_=[this](uint16_t pid,bool audio){return std::make_unique<NativeUsbOutput>(port_,mac_,pid,audio,status_,true,diagnostics_,sink_);};
+        if(!factory_)factory_=[this,session_wake](uint16_t pid,bool audio){return std::make_unique<NativeUsbOutput>(port_,mac_,pid,audio,status_,true,diagnostics_,sink_,session_wake);};
     }
     bool target(std::span<const uint8_t> mac)const override{return std::equal(mac.begin(),mac.end(),mac_.begin(),mac_.end());}
     void event(uint8_t kind,uint8_t wcid,std::span<const uint8_t> data={})override{

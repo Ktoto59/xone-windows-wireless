@@ -3,6 +3,7 @@
 #include "raw_gip.hpp"
 #include "usb_write_completion.hpp"
 #include "experimental_mmcss.hpp"
+#include "session_wake.hpp"
 #include <chrono>
 #include <condition_variable>
 #include <deque>
@@ -24,7 +25,8 @@ public:
     struct Work {uint8_t wcid;uint32_t token;uint64_t epoch;bool audio;Clock::time_point deadline;std::vector<Bytes> packets;Clock::time_point queued=Clock::now();std::stop_token cancellation;Clock::time_point scheduled_at{};AudioTraceContext trace;};
     struct Result {uint8_t wcid;uint32_t token;uint64_t epoch;bool audio;int status;uint64_t packets=0,over_8ms=0;int64_t last_us=0,max_us=0,queue_us=0,start_lateness_us=0;uint32_t native_error=0,transferred=0;Clock::time_point finished{},started{};};
 private:
-    Sender sender_;std::mutex mutex_;std::condition_variable wake_;
+    static constexpr size_t control_limit=256,media_limit=64;
+    Sender sender_;SessionWake *session_wake_;std::mutex mutex_;std::condition_variable wake_;
     std::deque<Work> control_,media_;std::vector<Result> done_;
     size_t controls_=0,medias_=0;bool closing_=false;
     uint8_t active_wcid_=0;uint64_t active_epoch_=0;std::stop_source active_stop_;
@@ -36,7 +38,7 @@ private:
     void run(){
         const ScopedExperimentalMmcss<> scheduling(MmcssRole::media_tx);
         for(;;){
-            Work work{};std::stop_token stop;std::stop_source active;
+            Work work{};std::stop_token stop;std::stop_source active(std::nostopstate);
             {std::unique_lock lock(mutex_);wake_.wait(lock,[&]{return closing_ || !control_.empty() || !media_.empty();});
                 if(closing_){for(const auto &w:control_)done_.push_back(result(w,-19));for(const auto &w:media_)done_.push_back(result(w,-19));control_.clear();media_.clear();return;}
                 auto &queue=control_.empty()?media_:control_;work=std::move(queue.front());queue.pop_front();
@@ -72,12 +74,16 @@ private:
                 e.token=work.token;e.time_a=audio_trace_ns(completed.started);e.time_b=audio_trace_ns(work.deadline);
                 e.status=completed.status;e.error=completed.native_error;e.transferred=completed.transferred;e.count=completed.packets;
                 e.value_a=completed.queue_us;trace_writer_.emit(e,work.trace);}
-            {std::lock_guard lock(mutex_);active_wcid_=0;done_.push_back(std::move(completed));}
+            bool notify;
+            {std::lock_guard lock(mutex_);active_wcid_=0;notify=done_.empty();done_.push_back(std::move(completed));}
+            if(notify && session_wake_)session_wake_->notify();
         }
     }
 public:
-    explicit RadioTxQueue(Sender sender):sender_(std::move(sender)){
-        if(!sender_)throw std::invalid_argument("Missing radio sender");worker_=std::jthread([this]{run();});
+    explicit RadioTxQueue(Sender sender,SessionWake *session_wake=nullptr):sender_(std::move(sender)),session_wake_(session_wake){
+        if(!sender_)throw std::invalid_argument("Missing radio sender");
+        done_.reserve(control_limit+media_limit);
+        worker_=std::jthread([this]{run();});
     }
     ~RadioTxQueue(){stop();}
     bool push(Work work,AudioTraceWriter *observer=nullptr){
@@ -85,24 +91,37 @@ public:
         std::lock_guard lock(mutex_);
         if(closing_)return false;
         if(work.audio){
-            if(medias_>=64 || std::count_if(media_.begin(),media_.end(),[&](const auto &w){return w.wcid==work.wcid;})>=4)return false;
-            ++medias_;media_.push_back(std::move(work));
+            if(medias_>=media_limit || std::count_if(media_.begin(),media_.end(),[&](const auto &w){return w.wcid==work.wcid;})>=4)return false;
+            media_.push_back(std::move(work));++medias_;
             if(observer && observer->enabled() && media_.back().trace.stream){const auto &queued=media_.back();AudioTraceEvent e;
                 e.at_ns=audio_trace_ns(Clock::now());e.kind=uint64_t(AudioEvent::tx_enqueued);e.token=queued.token;e.depth=media_.size();
                 e.time_a=audio_trace_ns(queued.queued);e.time_b=audio_trace_ns(queued.deadline);e.value_a=audio_trace_ns(queued.scheduled_at);observer->emit(e,queued.trace);}
-        }else{if(controls_>=256)throw std::overflow_error("Reliable radio TX queue overflow");++controls_;control_.push_back(std::move(work));}
+        }else{if(controls_>=control_limit)throw std::overflow_error("Reliable radio TX queue overflow");control_.push_back(std::move(work));++controls_;}
         wake_.notify_one();return true;
     }
+    void poll_into(std::vector<Result> &result){
+        result.clear();
+        if(result.capacity()<control_limit+media_limit)result.reserve(control_limit+media_limit);
+        std::lock_guard lock(mutex_);
+        if(done_.empty())return;
+        result.swap(done_);
+        for(const auto &r:result)if(r.audio)--medias_;else --controls_;
+    }
     std::vector<Result> poll(){
-        std::lock_guard lock(mutex_);auto result=std::move(done_);done_.clear();
-        for(const auto &r:result)if(r.audio)--medias_;else --controls_;return result;
+        std::vector<Result> result;
+        poll_into(result);
+        return result;
     }
     void cancel(uint8_t wcid,uint64_t epoch){
         std::optional<std::stop_source> stop;
+        bool notify;
         {std::lock_guard lock(mutex_);
+            const bool was_empty=done_.empty();
             auto discard=[&](auto &queue){std::erase_if(queue,[&](const auto &w){if(w.wcid!=wcid || w.epoch!=epoch)return false;done_.push_back(result(w,-19));return true;});};
-            discard(control_);discard(media_);if(active_wcid_==wcid && active_epoch_==epoch)stop=active_stop_;}
+            discard(control_);discard(media_);if(active_wcid_==wcid && active_epoch_==epoch)stop=active_stop_;
+            notify=was_empty && !done_.empty();}
         if(stop)stop->request_stop();
+        if(notify && session_wake_)session_wake_->notify();
     }
     void stop(){
         std::stop_source stop;

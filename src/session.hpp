@@ -45,6 +45,8 @@ class Session {
     AudioOutput *audio_output_;
     RawGipOutput *raw_output_;
     std::unique_ptr<RadioTxQueue> tx_queue_;
+    std::vector<RadioTxQueue::Result> tx_results_;
+    uint64_t tx_media_drops_=0;
     AudioTraceWriter audio_trace_;
     uint64_t tx_epoch_=0;
     bool trace_;
@@ -66,10 +68,11 @@ class Session {
     void pairing(bool enabled);
     void remove(uint8_t wcid,const char *reason="session-close");
 public:
-    explicit Session(xone_mt76 &mt,InputOutput *output=nullptr,bool trace=true,AudioOutput *audio_output=nullptr,RawGipOutput *raw_output=nullptr,RadioTxQueue::Sender sender={});
+    explicit Session(xone_mt76 &mt,InputOutput *output=nullptr,bool trace=true,AudioOutput *audio_output=nullptr,RawGipOutput *raw_output=nullptr,RadioTxQueue::Sender sender={},SessionWake *wake=nullptr);
     ~Session();
     void process(const RadioEvent &event);
-    void tick(std::chrono::steady_clock::time_point now=std::chrono::steady_clock::now());
+    void tick(std::chrono::steady_clock::time_point now=std::chrono::steady_clock::now(),bool periodic=true);
+    uint64_t tx_media_drops()const{return tx_media_drops_;}
     void close();
     uint64_t inputs() const { return inputs_; }
     uint64_t authenticated() const { return authenticated_; }

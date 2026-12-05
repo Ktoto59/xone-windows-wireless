@@ -94,6 +94,26 @@ class NativeTransportTests(unittest.TestCase):
                 self.stop()
                 # stop was also registered as cleanup: already exited is harmless.
 
+    def test_coalesced_urbs_resume_and_leave_partial_tail_pending(self):
+        self.start('0b12')
+        sock = self.connect(0x8003)
+        exact(sock, 320)
+        descriptor = bytes.fromhex('8006000100001200')
+        first, last = 1, 130
+        batch = b''.join(submit(seq, 1, 0, length=18, setup=descriptor)
+                         for seq in range(first, last + 1))
+        sock.sendall(batch[:-5])
+        for seq in range(first, last):
+            header = exact(sock, 48)
+            self.assertEqual(struct.unpack_from('!II', header), (3, seq))
+            self.assertEqual(struct.unpack_from('!ii', header, 20), (0, 18))
+            exact(sock, 18)
+        sock.sendall(batch[-5:])
+        header = exact(sock, 48)
+        self.assertEqual(struct.unpack_from('!II', header), (3, last))
+        self.assertEqual(struct.unpack_from('!ii', header, 20), (0, 18))
+        exact(sock, 18)
+
     def test_audio_and_unlink_use_actual_tcp_replies(self):
         self.start('0b32')
         sock = self.connect(0x8003)

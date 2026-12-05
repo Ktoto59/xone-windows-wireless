@@ -9,6 +9,21 @@ RadioTxQueue::Work work(uint32_t token,bool audio=false,uint8_t peer=1,uint64_t 
 template<class F> void until(F test){const auto end=RadioTxQueue::Clock::now()+2s;while(!test()){if(RadioTxQueue::Clock::now()>end)throw std::runtime_error("Radio TX wait timed out");std::this_thread::sleep_for(1ms);}}
 int main(){try{
     {
+        SessionWake wake;
+        WinEvent entered(true),finish(true);
+        RadioTxQueue queue([&](std::span<const uint8_t>,std::stop_token,RadioTxQueue::Clock::time_point){
+            entered.signal();
+            return WaitForSingleObject(finish.get(),2000)==WAIT_OBJECT_0?0:-110;
+        },&wake);
+        require(queue.push(work(1)));
+        require(WaitForSingleObject(entered.get(),1000)==WAIT_OBJECT_0);
+        require(WaitForSingleObject(wake.event(),0)==WAIT_TIMEOUT);
+        finish.signal();
+        require(WaitForSingleObject(wake.event(),1000)==WAIT_OBJECT_0);
+        const auto completed=queue.poll();
+        require(completed.size()==1 && completed[0].status==0 && completed[0].token==1);
+    }
+    {
         std::mutex mutex;std::condition_variable changed;bool entered=false,release=false;std::vector<int> sent;
         RadioTxQueue queue([&](std::span<const uint8_t> data,std::stop_token,RadioTxQueue::Clock::time_point deadline){
             require((data[0]==2)==(deadline!=RadioTxQueue::Clock::time_point::max()));

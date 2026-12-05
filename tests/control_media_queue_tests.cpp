@@ -34,6 +34,16 @@ int main(){try{
     batch=rx.drain(now);check(batch.size()==1 && batch[0].kind==xone::RadioEvent::Kind::lost,"Old audio survived disconnect barrier");
     rx.push(media,now);auto association=media;association.kind=xone::RadioEvent::Kind::association;rx.push(association,now);
     check(rx.drain(now).size()==1,"Old audio survived reassociation");
+    media.decoded_gip=xone::parse_gip(media.payload);
+    media.payload.clear();
+    check(xone::radio_audio_only(media),"Prepared GIP command was not used for classification");
+    rx.push_classified(media,true,now);
+    rx.push_classified(lost,false,now);
+    std::vector<xone::RadioEvent> prepared;
+    prepared.reserve(Queue::batch_size);
+    rx.drain_into(prepared,now);
+    check(rx.empty() && prepared.size()==1 && prepared.front().kind==xone::RadioEvent::Kind::lost,
+        "Prepared RX batch lost its lifecycle barrier");
 
     xone::RadioIpcQueue ipc;ipc.push({4,1,2},true,now);ipc.push({17},false,now);
     check(ipc.next(now)[0]==17,"IPC service did not bypass unsent audio");ipc.advance(1);

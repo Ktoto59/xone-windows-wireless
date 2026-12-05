@@ -11,8 +11,10 @@ Bytes wlan_packet(uint8_t wcid,std::span<const uint8_t> client,std::span<const u
     if (!wcid || wcid>16 || client.size()!=6 || host.size()!=6 || gip.size()>1600) throw std::runtime_error("Invalid WLAN transmit arguments");
     const uint8_t index=static_cast<uint8_t>(wcid-1);
     const size_t head=8+sizeof(mt76_txwi)+26+2;
-    auto *skb=xone_mt76_alloc_message(static_cast<int>(head+gip.size()),GFP_KERNEL);
-    if (!skb) throw std::bad_alloc();
+    // Use the owning output buffer as skb storage. The existing MT76
+    // helper still writes the command header, padding and trailer.
+    Bytes result(MT_CMD_HDR_LEN+head+gip.size()+sizeof(u32)+MT_CMD_HDR_LEN);
+    sk_buff skb{result.data(),result.data()+MT_CMD_HDR_LEN,result.size(),0};
     // QoS 802.11 header has two alignment bytes after it (not included in TXWI length).
     std::array<uint8_t,26> hdr{0x88,static_cast<uint8_t>(2|(encrypted?64:0)),144,0};
     std::copy(client.begin(),client.end(),hdr.begin()+4); std::copy(host.begin(),host.end(),hdr.begin()+10); std::copy(host.begin(),host.end(),hdr.begin()+16);
@@ -20,8 +22,10 @@ Bytes wlan_packet(uint8_t wcid,std::span<const uint8_t> client,std::span<const u
     tx.flags=static_cast<uint16_t>(FIELD_PREP(MT_TXWI_FLAGS_MPDU_DENSITY,IEEE80211_HT_MPDU_DENSITY_4));
     tx.rate=static_cast<uint16_t>(FIELD_PREP(MT_RXWI_RATE_PHY,MT_PHY_TYPE_OFDM)); tx.ack_ctl=MT_TXWI_ACK_CTL_REQ; tx.wcid=index; tx.len_ctl=static_cast<uint16_t>(26+gip.size());
     const std::array<uint8_t,8> prefix{0,0,static_cast<uint8_t>(audio?2:0),index,0,0,0,0}; const std::array<uint8_t,2> pad{};
-    skb_put_data(skb,prefix.data(),prefix.size()); skb_put_data(skb,&tx,sizeof(tx)); skb_put_data(skb,hdr.data(),hdr.size()); skb_put_data(skb,pad.data(),pad.size()); skb_put_data(skb,gip.data(),gip.size());
-    xone_mt76_prep_command(skb,static_cast<mt76_mcu_cmd>(0)); Bytes result(skb->data,skb->data+skb->len); consume_skb(skb); return result;
+    skb_put_data(&skb,prefix.data(),prefix.size()); skb_put_data(&skb,&tx,sizeof(tx)); skb_put_data(&skb,hdr.data(),hdr.size()); skb_put_data(&skb,pad.data(),pad.size()); skb_put_data(&skb,gip.data(),gip.size());
+    xone_mt76_prep_command(&skb,static_cast<mt76_mcu_cmd>(0));
+    result.resize(skb.len);
+    return result;
 }
 std::vector<std::string> identification_classes(std::span<const uint8_t> data) {
     if (data.size()<32) throw std::runtime_error("Truncated identification");
@@ -251,7 +255,7 @@ struct Session::Client {
     }
     void receive(const GipPacket &p) { const auto id=p.options&15; if(!logical[id]) logical[id]=std::make_unique<Logical>(*this,static_cast<uint8_t>(id)); logical[id]->link.receive(p); }
 };
-Session::Session(xone_mt76 &mt,InputOutput *output,bool trace,AudioOutput *audio_output,RawGipOutput *raw_output,RadioTxQueue::Sender sender):mt_(mt),output_(output),audio_output_(audio_output),raw_output_(raw_output),trace_(trace) {if(sender)tx_queue_=std::make_unique<RadioTxQueue>(std::move(sender));}
+Session::Session(xone_mt76 &mt,InputOutput *output,bool trace,AudioOutput *audio_output,RawGipOutput *raw_output,RadioTxQueue::Sender sender,SessionWake *wake):mt_(mt),output_(output),audio_output_(audio_output),raw_output_(raw_output),trace_(trace) {if(sender)tx_queue_=std::make_unique<RadioTxQueue>(std::move(sender),wake);}
 Session::~Session()=default;
 bool Session::has_clients()const{return std::any_of(clients_.begin(),clients_.end(),[](const auto &p){return bool(p);});}
 void Session::suspend_idle_radio(){
@@ -355,11 +359,13 @@ void Session::process(const RadioEvent &e) {
         if(e.wcid && e.wcid<=16 && clients_[e.wcid-1]) {
             auto &client=*clients_[e.wcid-1];
             if(!client.output_error.empty())break;
-            std::vector<GipPacket> packets;
+            if(e.malformed_gip){++client.malformed_gip_packets;break;}
+            std::vector<GipPacket> parsed;
             // Parse the complete radio transfer before delivering any packet.
             // Keep dispatch outside the catch: transport/output failures remain fatal.
-            try { packets=parse_gip(e.payload); }
+            try { if(!e.decoded_gip)parsed=parse_gip(e.payload); }
             catch(const std::runtime_error &) { ++client.malformed_gip_packets; break; }
+            const auto &packets=e.decoded_gip?*e.decoded_gip:parsed;
             if(raw_output_ && raw_output_->target(clients_[e.wcid-1]->address)){
                 // Audio has a separate IPC type and never enters interrupt IN.
                 for(const auto &p:packets)raw_output_->event_at(p.command==0x60?4:2,e.wcid,encode_gip(p),e.arrived);
@@ -368,8 +374,9 @@ void Session::process(const RadioEvent &e) {
     default: break;
     }
 }
-void Session::tick(std::chrono::steady_clock::time_point now) {
-    if(tx_queue_)for(const auto &result:tx_queue_->poll()){
+void Session::tick(std::chrono::steady_clock::time_point now,bool periodic) {
+    if(tx_queue_)tx_queue_->poll_into(tx_results_);
+    for(const auto &result:tx_results_){
         if(!result.wcid || result.wcid>16 || !clients_[result.wcid-1] || clients_[result.wcid-1]->tx_epoch!=result.epoch)continue;
         auto &stats=clients_[result.wcid-1]->usb_tx;stats.packets+=result.packets;stats.over_8ms+=result.over_8ms;
         stats.last_us=result.last_us;stats.max_us=std::max(stats.max_us,result.max_us);
@@ -430,13 +437,18 @@ void Session::tick(std::chrono::steady_clock::time_point now) {
             work.cancellation=request.cancellation;
             work.scheduled_at=request.scheduled_at;
             work.trace=request.trace;
+            work.packets.reserve(packets.size());
             for(const auto &p:packets)work.packets.push_back(client.prepare(p,request.audio));
-            if(!tx_queue_->push(std::move(work),&audio_trace_))rejected(request.audio?-18:-19,AudioReason::queue_full);
+            if(!tx_queue_->push(std::move(work),&audio_trace_)){
+                if(request.audio)++tx_media_drops_;
+                rejected(request.audio?-18:-19,AudioReason::queue_full);
+            }
         }else{
             for(const auto &p:packets)clients_[request.wcid-1]->transmit(p,request.audio);
             raw_output_->complete(request.wcid,request.token,0);
         }
     }
+    if(!periodic)return;
     // Defer removal until dispatch/GipLink no longer owns the active client stack.
     for(uint8_t w=1;w<=16;++w)if(clients_[w-1] && !clients_[w-1]->output_error.empty() && now>=clients_[w-1]->output_retry){
         diagnostic("output_route_recovery_reset",{{"wcid",w},{"attempt",clients_[w-1]->output_recovery_attempt}},true);

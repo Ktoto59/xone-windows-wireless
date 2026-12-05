@@ -46,11 +46,16 @@ public:
     template<class Predicate> bool any_reliable(Predicate predicate)const{
         return std::any_of(reliable_.begin(),reliable_.end(),[&](const auto &e){return predicate(e.value);});
     }
-    std::deque<T> drain(Clock::time_point now=Clock::now(),size_t budget=64){
-        expire(now);std::deque<T> result;
+    static constexpr size_t batch_size=64;
+    template<class Batch> void drain_into(Batch &result,Clock::time_point now=Clock::now(),size_t budget=batch_size){
+        expire(now);
         while(!reliable_.empty() && result.size()<budget){result.push_back(std::move(reliable_.front().value));reliable_.pop_front();}
         // Do not let media overtake a queued control/lifecycle barrier.
         if(reliable_.empty())while(!media_.empty() && result.size()<budget){result.push_back(std::move(media_.front().value));media_.pop_front();}
+    }
+    std::deque<T> drain(Clock::time_point now=Clock::now(),size_t budget=batch_size){
+        std::deque<T> result;
+        drain_into(result,now,budget);
         return result;
     }
     bool empty()const{return reliable_.empty() && media_.empty();}

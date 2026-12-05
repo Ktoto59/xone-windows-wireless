@@ -134,8 +134,7 @@ WinUsbTransport::WinUsbTransport(const DeviceInfo &device) {
             if (!WinUsb_QueryPipe(usb_,0,i,&pipe)) throw std::runtime_error(win_error(GetLastError()));
             if (pipe.PipeType != UsbdPipeTypeBulk) continue;
             out |= pipe.PipeId==0x04; cmd |= pipe.PipeId==0x85; wlan |= pipe.PipeId==0x84;
-            // Keep one IN request pending instead of waking USB with a new
-            // read every 250ms. Cancellation is explicit during receiver stop.
+            // IN reads stay queued until data arrives or the Receiver cancels.
             if (!set_timeout(pipe.PipeId,(pipe.PipeId&0x80)?0:250))
                 throw std::runtime_error(win_error(GetLastError()));
         }
@@ -183,19 +182,21 @@ int WinUsbTransport::bulk_callback(void *context,u8 pipe,void *data,int size,int
 UsbTransmitResult WinUsbTransport::write_async(std::span<const uint8_t> packet,std::stop_token stop,std::chrono::steady_clock::time_point deadline){
     using Clock=std::chrono::steady_clock;
     std::unique_lock lock(write_mutex_,std::defer_lock);
-    const auto lock_deadline=std::min(deadline,Clock::now()+std::chrono::seconds(1));
+    const auto lock_started=Clock::now();
+    const auto lock_deadline=std::min(deadline,lock_started+std::chrono::seconds(1));
     while(!lock.owns_lock()){
         if(stop.stop_requested())return usb_write_failure(ERROR_OPERATION_ABORTED,true);
         if(Clock::now()>=lock_deadline)return deadline==Clock::time_point::max()?usb_write_failure(ERROR_SEM_TIMEOUT):UsbTransmitResult{-18};
         if(lock.try_lock_until(std::min(lock_deadline,Clock::now()+std::chrono::milliseconds(10))))break;
     }
+    const auto lock_us=static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-lock_started).count());
+    max_write_lock_us_.store(std::max(max_write_lock_us_.load(std::memory_order_relaxed),lock_us),std::memory_order_relaxed);
     if(stop.stop_requested())return usb_write_failure(ERROR_OPERATION_ABORTED,true);
     if(std::chrono::steady_clock::now()>deadline)return -18;
     if(packet.empty() || packet.size()>4096)return {-5,ERROR_INVALID_PARAMETER};
     if(!set_timeout(4,1000))return usb_write_failure(GetLastError());
-    OVERLAPPED operation{};operation.hEvent=CreateEventW(nullptr,TRUE,FALSE,nullptr);
-    if(!operation.hEvent)return usb_write_failure(GetLastError());
-    struct Event{HANDLE h;~Event(){CloseHandle(h);}} event{operation.hEvent};
+    if(const auto error=write_operation_.reset())return usb_write_failure(error);
+    auto &operation=write_operation_.io;
     // The caller owns packet storage until completion/cancellation is drained.
     audio_trace_usb_submit(packet.size());
     const BOOL immediate=WinUsb_WritePipe(usb_,4,const_cast<PUCHAR>(packet.data()),static_cast<ULONG>(packet.size()),nullptr,&operation);
@@ -204,8 +205,13 @@ UsbTransmitResult WinUsbTransport::write_async(std::span<const uint8_t> packet,s
     if(!immediate){
         return finish_usb_write(packet.size(),stop,deadline,
             [&](DWORD timeout){return WaitForSingleObject(operation.hEvent,timeout);},
-            [&]{CancelIoEx(file_,&operation);},
-            [&]{const bool ok=WinUsb_GetOverlappedResult(usb_,&operation,&transferred,TRUE)!=FALSE;return UsbWriteCompletion{ok,transferred,ok?ERROR_SUCCESS:GetLastError()};});
+            [&]{if(!CancelIoEx(file_,&operation) && GetLastError()!=ERROR_NOT_FOUND)++write_drain_errors_;},
+            [&]{
+                const bool ok=WinUsb_GetOverlappedResult(usb_,&operation,&transferred,TRUE)!=FALSE;
+                const auto error=ok?ERROR_SUCCESS:GetLastError();
+                if(error && error!=ERROR_OPERATION_ABORTED && error!=ERROR_SEM_TIMEOUT)++write_drain_errors_;
+                return UsbWriteCompletion{ok,transferred,error};
+            });
     }
     if(!WinUsb_GetOverlappedResult(usb_,&operation,&transferred,FALSE))return usb_write_failure(GetLastError());
     return {transferred==packet.size()?0:-5,0,transferred};
@@ -263,34 +269,17 @@ bool WinUsbTransport::idle_wake_observed(){
     if(power.PD_MostRecentPowerState==PowerDeviceD1 || power.PD_MostRecentPowerState==PowerDeviceD2 || power.PD_MostRecentPowerState==PowerDeviceD3)idle_seen_low_power_=true;
     return idle_seen_low_power_ && power.PD_MostRecentPowerState==PowerDeviceD0;
 }
-std::vector<uint8_t> WinUsbTransport::read(uint8_t pipe,std::stop_token stop) {
-    const auto started=std::chrono::steady_clock::now();
-    std::vector<uint8_t> data(0x8400);
-    ULONG transferred=0;
-    struct Event{HANDLE value=CreateEventW(nullptr,TRUE,FALSE,nullptr);~Event(){if(value)CloseHandle(value);}} event;
-    if(!event.value)throw std::runtime_error(win_error(GetLastError()));
-    OVERLAPPED operation{};operation.hEvent=event.value;
-    if (!WinUsb_ReadPipe(usb_,pipe,data.data(),static_cast<ULONG>(data.size()),&transferred,&operation)) {
-        const auto error=GetLastError();
-        if(error!=ERROR_IO_PENDING)throw std::runtime_error(transfer_error("Bulk read",pipe,data.size(),error));
-        DWORD wait_error=ERROR_SUCCESS;
-        while(!stop.stop_requested()){
-            const auto result=WaitForSingleObject(event.value,100);
-            if(result==WAIT_OBJECT_0)break;
-            if(result==WAIT_FAILED){wait_error=GetLastError();break;}
-        }
-        if(stop.stop_requested() || wait_error)CancelIoEx(file_,&operation);
-        // Drain completion before destroying OVERLAPPED, event, or data buffer.
-        const BOOL completed=WinUsb_GetOverlappedResult(usb_,&operation,&transferred,TRUE);
-        const auto completion_error=completed?ERROR_SUCCESS:GetLastError();
-        if(wait_error)throw std::runtime_error(win_error(wait_error));
-        if(!completed){
-            if(completion_error==ERROR_OPERATION_ABORTED && stop.stop_requested())return {};
-            throw std::runtime_error(transfer_error("Bulk read",pipe,data.size(),completion_error));
-        }
-    }
-    if(diagnostic_verbose)diagnostic("usb_read",{{"endpoint",pipe},{"actual",transferred},{"elapsed_us",std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-started).count()}});
-    data.resize(transferred); return data;
+DWORD WinUsbTransport::RxApi::submit(OVERLAPPED &operation,uint8_t *buffer,ULONG capacity) noexcept {
+    return WinUsb_ReadPipe(usb,pipe,buffer,capacity,nullptr,&operation)?ERROR_SUCCESS:GetLastError();
+}
+DWORD WinUsbTransport::RxApi::finish(OVERLAPPED &operation,ULONG &bytes) noexcept {
+    return WinUsb_GetOverlappedResult(usb,&operation,&bytes,TRUE)?ERROR_SUCCESS:GetLastError();
+}
+DWORD WinUsbTransport::RxApi::cancel(OVERLAPPED &operation) noexcept {
+    return CancelIoEx(file,&operation)?ERROR_SUCCESS:GetLastError();
+}
+bool WinUsbTransport::RxApi::in_flight(const OVERLAPPED &operation)const noexcept {
+    return !HasOverlappedIoCompleted(&operation);
 }
 void WinUsbTransport::describe() const {
     USB_INTERFACE_DESCRIPTOR descriptor{};

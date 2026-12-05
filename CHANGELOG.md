@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.0-rc.8.2-preview.1
+
+- Queue four reusable WinUSB reads on each receiver endpoint and rearm before
+  GIP dispatch. Use `XONE_USB_RX_DEPTH=1` for single-read diagnostics.
+- Wake Session/main for incoming radio events, Native USB outbound work and
+  physical TX results. Keep bounded event batches and the periodic maintenance tick.
+- Reduce WLAN packet copies and bound Native USB socket work between audio ticks.
+- Publish audio scheduling counters in the existing RAM status. Hardware validation is pending.
+
 ## 0.1.0-rc.7
 
 - Set hardware-tested P6 as the production default. Receiver `0x84`/`0x85`

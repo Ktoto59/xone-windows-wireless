@@ -14,6 +14,7 @@
 #include "diagnostic_log.hpp"
 #include "radio_idle_power.hpp"
 #include "radio_event_queue.hpp"
+#include "session_wake.hpp"
 #include "experimental_mmcss.hpp"
 extern "C" {
 #include "mt76/mt76.h"
@@ -42,11 +43,22 @@ BOOL WINAPI console_handler(DWORD event) {
 }
 struct TickTimer {
     HANDLE timer=CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS);
+    std::chrono::steady_clock::time_point armed_for{};
     TickTimer(){if(!timer)throw std::runtime_error("Cannot create radio scheduler timer");}
     ~TickTimer(){CloseHandle(timer);}
-    void wait(unsigned milliseconds){
-        LARGE_INTEGER due{};due.QuadPart=-static_cast<LONGLONG>(milliseconds)*10000;
-        if(!SetWaitableTimer(timer,&due,0,nullptr,nullptr,FALSE) || WaitForSingleObject(timer,INFINITE)!=WAIT_OBJECT_0)throw std::runtime_error("Radio scheduler timer failed");
+    void wait(std::chrono::steady_clock::time_point deadline,const xone::SessionWake &wake,const xone::RuntimeState *memory){
+        const auto left=std::chrono::duration_cast<std::chrono::nanoseconds>(deadline-std::chrono::steady_clock::now());
+        if(left<=std::chrono::nanoseconds::zero())return;
+        if(armed_for!=deadline){
+            LARGE_INTEGER due{};due.QuadPart=-std::max(int64_t(1),left.count()/100);
+            if(!SetWaitableTimer(timer,&due,0,nullptr,nullptr,FALSE))
+                throw std::runtime_error("Cannot arm radio scheduler timer");
+            armed_for=deadline;
+        }
+        const HANDLE handles[]={timer,wake.event(),memory?memory->stop_event():nullptr,memory?memory->radio_stop_event():nullptr};
+        const auto ready=WaitForMultipleObjects(memory?4:2,handles,FALSE,INFINITE);
+        if(ready==WAIT_FAILED)throw std::runtime_error("Radio scheduler wait failed");
+        if(ready==WAIT_OBJECT_0)armed_for={};
     }
 };
 void help() {
@@ -293,47 +305,82 @@ int xinput_rumble(const Options &opt) {
 class Receiver {
     xone::WinUsbTransport &usb_;
     std::mutex mutex_;
+    std::mutex output_mutex_;
     std::ofstream output_;
-    std::vector<std::jthread> threads_;
     std::string error_;
     xone::RadioEventQueue events_;
-    uint64_t reported_media_drops_=0;
-    std::chrono::steady_clock::time_point reported_at_{};
-    bool session_;
+    xone::SessionWake *wake_;
+    std::array<xone::UsbRxStats,2> rx_stats_;
+    unsigned depth_=xone::default_usb_rx_depth;
+    bool invalid_depth_=false;
     std::atomic_uint64_t count_=0;
     std::chrono::steady_clock::time_point start_=std::chrono::steady_clock::now();
+    std::vector<std::jthread> threads_;
 public:
-    Receiver(xone::WinUsbTransport &usb,const std::wstring &path,bool session=false):usb_(usb),session_(session) {
-        if (!path.empty()) {
+    Receiver(xone::WinUsbTransport &usb,const std::wstring &path,xone::SessionWake *wake):usb_(usb),wake_(wake) {
+        wchar_t setting[2]{};
+        SetLastError(ERROR_SUCCESS);
+        const auto length=GetEnvironmentVariableW(L"XONE_USB_RX_DEPTH",setting,2);
+        if(length || GetLastError()!=ERROR_ENVVAR_NOT_FOUND){
+            const auto depth=length==1?xone::parse_usb_rx_depth({setting,length}):std::nullopt;
+            invalid_depth_=!depth;
+            depth_=depth.value_or(1);
+            if(invalid_depth_)std::cerr<<"Invalid XONE_USB_RX_DEPTH (expected 1, 2, 4 or 8); using 1\n";
+        }
+        const bool capture=!path.empty();
+        if (capture) {
             if (std::filesystem::exists(path)) throw std::runtime_error("Capture file already exists; choose a new filename");
             output_.open(std::filesystem::path(path),std::ios::binary);
             if (!output_) throw std::runtime_error("Cannot create capture file");
         }
         for (const uint8_t pipe : {uint8_t(0x84),uint8_t(0x85)}) {
-            threads_.emplace_back([this,pipe](std::stop_token token) {
+            threads_.emplace_back([this,pipe,capture](std::stop_token token) {
                 xone::run_receiver_mmcss_worker(pipe,[&] {
                 try {
+                    auto &stats=rx_stats_[pipe-0x84];
+                    auto pool=usb_.rx_pool(pipe,depth_,stats,token);
                     while (!token.stop_requested() && !interrupted) {
-                        auto bytes=usb_.read(pipe,token);
-                        const auto received=std::chrono::steady_clock::now();
+                        const auto read=pool.next();
+                        if(!read)break;
+                        const auto bytes=read->bytes;
                         if (bytes.empty()) continue;
-                        const auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-start_).count();
                         ++count_;
-                        if (output_.is_open()) {
-                            std::lock_guard lock(mutex_);
-                            output_ << "{\"ms\":" << ms << ",\"pipe\":" << unsigned(pipe) << ",\"hex\":\"" << xone::hex(bytes) << "\"}\n";
+                        if (capture) {
+                            const auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(read->observed-start_).count();
+                            const auto hex=xone::hex(bytes);
+                            std::lock_guard lock(output_mutex_);
+                            output_ << "{\"ms\":" << ms << ",\"pipe\":" << unsigned(pipe) << ",\"hex\":\"" << hex << "\"}\n";
                             output_.flush();
                             if (!output_) throw std::runtime_error("Cannot write capture file");
                         }
                         xone::RadioEvent event;
                         try {event=xone::parse_radio(bytes);}
                         catch (const std::exception &e) { xone::diagnostic("radio_decode_error",{{"endpoint",pipe},{"error",e.what()}},true);std::cerr << "Packet decode: " << e.what() << '\n';continue; }
-                        if(session_){std::lock_guard lock(mutex_);events_.push(std::move(event),received);}
-                        else {std::lock_guard lock(mutex_);show_radio(event);}
+                        if(wake_){
+                            if(event.kind==xone::RadioEvent::Kind::ignored)continue;
+                            if(event.kind==xone::RadioEvent::Kind::gip){
+                                const auto payload=std::move(event.payload);
+                                try{event.decoded_gip=xone::parse_gip(payload);}
+                                catch(const std::runtime_error &){event.decoded_gip.emplace();event.malformed_gip=true;}
+                            }
+                            const bool media=xone::radio_audio_only(event);
+                            bool notify;
+                            {
+                                std::lock_guard lock(mutex_);
+                                notify=events_.empty();
+                                events_.push_classified(std::move(event),media,read->observed);
+                            }
+                            if(notify)wake_->notify();
+                            const auto elapsed=std::chrono::duration_cast<std::chrono::microseconds>(
+                                std::chrono::steady_clock::now()-read->observed).count();
+                            stats.max_dispatch_us.store(std::max(stats.max_dispatch_us.load(std::memory_order_relaxed),
+                                static_cast<uint64_t>(elapsed)),std::memory_order_relaxed);
+                        }else {std::lock_guard lock(output_mutex_);show_radio(event);}
                     }
                 } catch (const std::exception &e) {
                     xone::diagnostic("receiver_failed",{{"endpoint",pipe},{"error",e.what()}},true);
-                    std::lock_guard lock(mutex_); if (error_.empty()) error_=e.what();
+                    {std::lock_guard lock(mutex_); if (error_.empty()) error_=e.what();}
+                    if(wake_)wake_->notify();
                 }
                 });
             });
@@ -343,18 +390,33 @@ public:
     void stop() { for (auto &t : threads_) t.request_stop(); threads_.clear(); }
     void check() { std::lock_guard lock(mutex_); if (!error_.empty()) throw std::runtime_error(error_); }
     uint64_t count() const { return count_.load(); }
-    std::deque<xone::RadioEvent> drain() {
-        std::lock_guard lock(mutex_);auto out=events_.drain();const auto now=std::chrono::steady_clock::now();
-        if(events_.dropped_media()!=reported_media_drops_ && now-reported_at_>=std::chrono::seconds(1)){
-            xone::diagnostic("radio_capture_queue_drop",{{"count",events_.dropped_media()-reported_media_drops_},{"total",events_.dropped_media()},{"control_high_water",events_.reliable_high_water()}},true);
-            reported_media_drops_=events_.dropped_media();reported_at_=now;
-        }return out;
+    bool drain(std::vector<xone::RadioEvent> &batch) {
+        batch.clear();
+        std::lock_guard lock(mutex_);
+        events_.drain_into(batch);
+        return !events_.empty();
+    }
+    xone::Json telemetry(){
+        uint64_t drops;
+        size_t high_water;
+        {std::lock_guard lock(mutex_);drops=events_.dropped_media();high_water=events_.reliable_high_water();}
+        xone::Json endpoints=xone::Json::object();
+        for(unsigned i=0;i<rx_stats_.size();++i){
+            const auto &s=rx_stats_[i];
+            endpoints[i==0?"0x84":"0x85"]={{"Depth",s.depth.load()},{"MinPendingObserved",s.min_pending.load()},
+                {"NoPendingRuns",s.empty_runs.load()},{"MaxUserRearmUs",s.max_rearm_us.load()},
+                {"MaxUserCompletionToEnqueueUs",s.max_dispatch_us.load()},{"SubmissionErrors",s.submission_errors.load()},
+                {"CancelDrainErrors",s.drain_errors.load()}};
+        }
+        return {{"Rx",std::move(endpoints)},{"InvalidRxDepth",invalid_depth_},{"RxMediaDrops",drops},{"RxControlHighWater",high_water},
+            {"MaxWriteMutexWaitUs",usb_.max_write_lock_us()},{"TxDrainErrors",usb_.write_drain_errors()}};
     }
 };
 void check_mt76(int result,usb_device &usb,const char *operation) {
     if (result || usb.sticky_error) throw std::runtime_error(std::string(operation)+" failed: " + std::to_string(usb.sticky_error ? usb.sticky_error : result));
 }
 int radio_test(const Options &opt,bool controller=false,bool run=false) {
+    xone::SessionWake wake;
     std::unique_ptr<xone::AudioTraceMapping> audio_trace;
 #ifndef XONE_DISABLE_AUDIO_TRACE
     wchar_t trace_enabled[2]{};
@@ -375,7 +437,8 @@ int radio_test(const Options &opt,bool controller=false,bool run=false) {
                     const auto path=opt.status_file.empty()?std::filesystem::path{}:std::filesystem::path(opt.status_file).parent_path()/(L"native-slot-"+std::to_wstring(slot)+L".json");
                     xone::NativeUsbOutput::StateSink sink;
                     if(memory)sink=[memory,slot](const std::string &text,bool changed){return memory->publish(slot,text,changed);};
-                    return std::make_unique<xone::NativeDeviceRoute>(static_cast<uint16_t>(opt.usb_gip_port+2*slot),mac,path.wstring(),opt.verbose,std::move(sink));
+                    return std::make_unique<xone::NativeDeviceRoute>(static_cast<uint16_t>(opt.usb_gip_port+2*slot),mac,path.wstring(),opt.verbose,std::move(sink),
+                        std::chrono::steady_clock::now,xone::NativeDeviceRoute::Factory{},&wake);
                 });
             }else
 #else
@@ -405,7 +468,7 @@ int radio_test(const Options &opt,bool controller=false,bool run=false) {
     auto adapter=select_device(opt);
     xone::WinUsbTransport usb(adapter);
     usb.describe();
-    Receiver receiver(usb,opt.capture,controller);
+    Receiver receiver(usb,opt.capture,controller?&wake:nullptr);
     device dev{firmware.data(),firmware.size(),opt.verbose};
     xone_mt76 mt{}; mt.dev=&dev; mt.udev=&usb.bridge;
     check_mt76(xone_mt76_load_firmware(&mt,"FW_ACC_00U.bin"),usb.bridge,"Firmware load/reset");
@@ -421,7 +484,7 @@ int radio_test(const Options &opt,bool controller=false,bool run=false) {
         if(run && opt.native_usb && raw_output)sender=[&usb](std::span<const uint8_t> packet,std::stop_token stop,std::chrono::steady_clock::time_point deadline){return usb.write_async(packet,stop,deadline);};
         const xone::ScopedExperimentalMmcss<> scheduling(xone::MmcssRole::session,
             run && opt.native_usb && raw_output?xone::experimental_mmcss_mode():xone::MmcssMode::off);
-        xone::Session session(mt,output.get(),!run || opt.verbose,audio_output.get(),raw_output.get(),std::move(sender));
+        xone::Session session(mt,output.get(),!run || opt.verbose,audio_output.get(),raw_output.get(),std::move(sender),&wake);
         std::unique_ptr<xone::RadioIdlePower> idle_power;
         if(run && !opt.no_idle_power && usb.prepare_idle_power(adapter)){
             idle_power=std::make_unique<xone::RadioIdlePower>(std::chrono::steady_clock::now(),[&]{
@@ -441,7 +504,7 @@ int radio_test(const Options &opt,bool controller=false,bool run=false) {
             {std::ofstream file(temporary,std::ios::binary|std::ios::trunc);if(!file || !file.write(text.data(),static_cast<std::streamsize>(text.size())))throw std::runtime_error("Cannot write controller status");}
             if(!MoveFileExW(temporary.c_str(),destination.c_str(),MOVEFILE_REPLACE_EXISTING))throw std::runtime_error("Cannot replace controller status file");
         },[&]{return !opt.stop_file.empty() && std::filesystem::exists(opt.stop_file);});
-        uint64_t session_ticks=0;
+        uint64_t session_ticks=0,max_wake_us=0,max_batch_us=0,max_rx_to_session_us=0;
         std::string previous_status;
         xone::StatusSchedule status_schedule(opt.verbose?std::chrono::milliseconds(100):std::chrono::milliseconds(2000));
         auto save_status=[&](bool running){
@@ -482,7 +545,14 @@ int radio_test(const Options &opt,bool controller=false,bool run=false) {
             }
             json<<"],\"RecentRadioRemovals\":[";bool first_removal=true;
             for(const auto &r:session.removals()){if(!first_removal)json<<',';first_removal=false;json<<"{\"Mac\":\""<<r.mac<<"\",\"Reason\":\""<<r.reason<<"\",\"Wcid\":"<<unsigned(r.wcid)<<",\"TickMs\":"<<r.tick_ms<<'}';}
-            json<<"],\"RadioPower\":\""<<radio_power<<"\",\"OutputRouteFailures\":"<<(raw_output?raw_output->failures():0)<<",\"SessionTicks\":"<<session_ticks<<",\"RuntimeFileIoErrors\":"<<(runtime_files?runtime_files->io_errors():0)<<"}\n";const auto text=json.str();if(text==previous_status)return;
+            auto schedule_stats=receiver.telemetry();
+            schedule_stats["MaxUserSessionWakeUs"]=max_wake_us;
+            schedule_stats["MaxSessionBatchUs"]=max_batch_us;
+            schedule_stats["MaxUserRxToSessionUs"]=max_rx_to_session_us;
+            schedule_stats["TxMediaQueueDrops"]=session.tx_media_drops();
+            json<<"],\"RadioPower\":\""<<radio_power<<"\",\"OutputRouteFailures\":"<<(raw_output?raw_output->failures():0)<<",\"SessionTicks\":"<<session_ticks
+                <<",\"RuntimeFileIoErrors\":"<<(runtime_files?runtime_files->io_errors():0)<<",\"AudioScheduling\":"<<schedule_stats.dump()<<"}\n";
+            const auto text=json.str();if(text==previous_status)return;
             if(memory && !memory->publish(xone::RuntimeState::radio,text))return;
             if(runtime_files && !opt.status_file.empty())runtime_files->publish(text);
             previous_status=text;
@@ -490,11 +560,22 @@ int radio_test(const Options &opt,bool controller=false,bool run=false) {
         std::cout << "CONTROLLER READY: power on one controller; pair buttons only if it does not reconnect.\n" << std::flush;
         const auto end=opt.seconds?std::chrono::steady_clock::now()+std::chrono::seconds(opt.seconds):std::chrono::steady_clock::time_point::max();
         auto power_observed_at=std::chrono::steady_clock::time_point{};
+        auto next_tick=std::chrono::steady_clock::time_point{};
+        std::vector<xone::RadioEvent> batch;
+        batch.reserve(xone::ControlMediaQueue<xone::RadioEvent>::batch_size);
         try {
             while (!interrupted && std::chrono::steady_clock::now()<end && !(memory && memory->radio_stopped()) && !(runtime_files && runtime_files->stop_requested())) {
+                const auto notified=wake.take_timestamp();
+                const auto batch_started=std::chrono::steady_clock::now();
+                if(notified!=std::chrono::steady_clock::time_point{})
+                    max_wake_us=std::max(max_wake_us,static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(batch_started-notified).count()));
                 receiver.check();
-                for (const auto &event:receiver.drain()){
-                    if(idle_power)idle_power->wake(std::chrono::steady_clock::now(),"wireless-event");
+                const bool rx_remaining=receiver.drain(batch);
+                for (const auto &event:batch){
+                    const auto dispatch=std::chrono::steady_clock::now();
+                    max_rx_to_session_us=std::max(max_rx_to_session_us,static_cast<uint64_t>(
+                        std::chrono::duration_cast<std::chrono::microseconds>(dispatch-event.arrived).count()));
+                    if(idle_power)idle_power->wake(dispatch,"wireless-event");
                     session.process(event);
                 }
                 const auto now=std::chrono::steady_clock::now();
@@ -502,16 +583,27 @@ int radio_test(const Options &opt,bool controller=false,bool run=false) {
                     power_observed_at=now;
                     if(usb.idle_wake_observed())idle_power->wake(now,"usb-remote-wake");
                 }
-                session.tick();++session_ticks;
-                if(idle_power)idle_power->update(std::chrono::steady_clock::now(),session.has_clients() || session.pairing_active());
+                const bool periodic=now>=next_tick;
+                session.tick(now,periodic);
+                const auto serviced=std::chrono::steady_clock::now();
+                max_batch_us=std::max(max_batch_us,static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(serviced-batch_started).count()));
+                if(periodic){
+                    ++session_ticks;
+                    if(idle_power)idle_power->update(serviced,session.has_clients() || session.pairing_active());
+                    next_tick=serviced+std::chrono::milliseconds(idle_power && idle_power->armed()?100:session.audio_active() || opt.output==L"usb-gip"?1:5);
+                    std::cout.flush();
+                }else if(idle_power && !idle_power->armed() && next_tick-serviced>std::chrono::milliseconds(5)){
+                    next_tick=serviced; // An RX event left the idle polling interval.
+                }
                 save_status(true);
-                std::cout.flush();tick_timer.wait(idle_power && idle_power->armed()?100:session.audio_active() || opt.output==L"usb-gip"?1:5);
+                if(!rx_remaining)tick_timer.wait(std::min(end,next_tick),wake,memory.get());
             }
             if(idle_power)idle_power->wake(std::chrono::steady_clock::now(),"shutdown");
-            session.close();save_status(false);
+            session.close();receiver.stop();save_status(false);
         } catch (...) {
             if(idle_power)try{idle_power->wake(std::chrono::steady_clock::now(),"error-cleanup");}catch(...){}
             try { session.close(); } catch (...) {}
+            receiver.stop();
             // A latched USB error can also prevent cleanup; still mark the snapshot stopped.
             try { save_status(false); } catch (...) {}
             throw;

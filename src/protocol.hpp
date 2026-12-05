@@ -8,6 +8,7 @@
 #include <string>
 #include <array>
 #include <chrono>
+#include <optional>
 namespace xone {
 struct FirmwareInfo { uint32_t ilm, dlm; uint16_t build, version; std::string timestamp; };
 FirmwareInfo validate_firmware(std::span<const uint8_t> bytes);
@@ -38,6 +39,8 @@ struct RadioEvent {
     std::optional<uint16_t> association_sequence;
     bool association_retry=false;
     std::chrono::steady_clock::time_point arrived=std::chrono::steady_clock::now();
+    std::optional<std::vector<GipPacket>> decoded_gip;
+    bool malformed_gip=false;
 };
 RadioEvent parse_radio(std::span<const uint8_t> bytes);
 std::string hex(std::span<const uint8_t> bytes);
