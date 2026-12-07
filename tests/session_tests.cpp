@@ -663,8 +663,19 @@ int main() {
             release=true;wait([&]{session.tick();return raw.results.size()==1;});check(raw.results[0]==std::pair<uint32_t,int>{1,0},"Async success lost");
             release=false;raw.requests={{1,2,data}};session.tick();wait([&]{return calls.load()==2;});
             e.kind=RadioEvent::Kind::lost;session.process(e);e.kind=RadioEvent::Kind::association;e.address={2,2,3,4,5,6};session.process(e);
-            release=true;raw.requests={{1,3,data}};wait([&]{session.tick();return raw.results.size()>=2;});
-            check(raw.results.size()==2 && raw.results.back()==std::pair<uint32_t,int>{3,0},"Old completion reached reused WCID");session.close();
+            release=true;
+            const auto polled=SchedulingClock::now();
+            RawGipTransmit media{1,3,encode_gip({0x60,32,1,0,Bytes(1536)}),true,polled+std::chrono::seconds(1)};
+            media.session_polled=polled;media.core_enqueued=polled-std::chrono::milliseconds(3);
+            raw.requests={std::move(media)};wait([&]{session.tick();return raw.results.size()>=2;});
+            check(raw.results.size()==2 && raw.results.back()==std::pair<uint32_t,int>{3,0},"Old completion reached reused WCID");
+            session.tick();session.tick();
+            const auto delays=session.scheduling_delays();
+            for(const auto &[name,delay]:delays.items()){
+                (void)name;check(delay["Count"]==1,"Audio delay counted twice or included unrelated control");
+            }
+            check(delays["CoreToSession"]["Over2ms"]==1 && delays["CoreToSession"]["Over4ms"]==0,"Core→Session threshold was wrong");
+            session.close();
         });
         test("Failed association can reconnect without pairing; healthy repeats and stale WCID events are retained safely",[]{
             usb_device usb{};device dev{};xone_mt76 mt{};mt.dev=&dev;mt.udev=&usb;mt.channel=&mt.channels[0];mt.channel->index=165;

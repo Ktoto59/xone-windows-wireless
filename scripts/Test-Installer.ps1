@@ -19,9 +19,9 @@ if($taskForbidden.Count){throw 'Private/research payload was included'}
 if($taskManifest.MicrosoftDriversIncluded -ne $false -or $taskManifest.FirmwareIncluded -ne $false -or
    @(Get-ChildItem -LiteralPath $taskStage -Recurse -File -Filter '*.cab').Count){throw 'Microsoft driver or firmware payload in public package'}
 $taskCapabilities=Get-Content -LiteralPath (Join-Path $taskStage 'outputs/runtime-capabilities.json') -Raw | ConvertFrom-Json
-if($taskCapabilities.DefaultAudioProfile -ne 'P6' -or $taskCapabilities.PacketTrace -ne $false -or
+if($taskCapabilities.DefaultAudioProfile -ne 'P3' -or $taskCapabilities.PacketTrace -ne $false -or
    $taskCapabilities.AudioTrace -ne $false -or $taskCapabilities.DiagnosticJournal -ne $false){
-    throw 'Expected P6 production binaries with journals and traces disabled'
+    throw 'Expected P3 production binaries with journals and traces disabled'
 }
 if(@(Get-ChildItem -LiteralPath (Join-Path $taskStage 'outputs') -File -Filter '*.exe').Count -ne 3){throw 'Unexpected runtime executable count'}
 Get-ChildItem -LiteralPath (Join-Path $taskStage 'scripts') -Filter '*.ps1' | ForEach-Object {

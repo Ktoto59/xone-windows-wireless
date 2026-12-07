@@ -46,6 +46,12 @@ expired audio can be discarded without treating it as a lost radio connection.
 The host manages device lifecycle through shared memory and Windows events.
 See [component, thread and connection diagrams](docs/ARCHITECTURE.md) for details.
 
+## RC.8.3 Preview
+
+The preview uses P3 by default and adds RAM diagnostics for audio scheduling.
+The [preview notes](docs/releases/RELEASE-rc.8.3-preview.1.md) cover updating
+RC.8.2, switching to P6 and collecting a shareable diagnostic snapshot.
+
 ## What changed in RC.7
 
 P6 is the default. Receiver threads for endpoints `0x84` and `0x85` and the

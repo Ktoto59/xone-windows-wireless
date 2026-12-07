@@ -5,7 +5,7 @@ set "XONE_APPLIANCE_OUTPUT=outputs\appliance-candidate"
 set "XONE_APPLIANCE_DIAGNOSTICS="
 set "XONE_APPLIANCE_RELEASE="
 if not "%~1"=="" if not "%~1"=="--diagnostics" if not "%~1"=="--no-diagnostics" if not "%~1"=="--release" exit /b 2
-if "%~1"=="--release" set "XONE_APPLIANCE_RELEASE=/DXONE_DEFAULT_AUDIO_PROFILE_P6 /DXONE_DISABLE_AUDIO_TRACE /DXONE_DISABLE_VERBOSE_TRACE"
+if "%~1"=="--release" set "XONE_APPLIANCE_RELEASE=/DXONE_DEFAULT_AUDIO_PROFILE_P3 /DXONE_DISABLE_AUDIO_TRACE /DXONE_DISABLE_VERBOSE_TRACE"
 if "%~1"=="--no-diagnostics" set "XONE_APPLIANCE_DIAGNOSTICS=/DXONE_DISABLE_DIAGNOSTICS /DXONE_DISABLE_AUDIO_TRACE"
 if "%~1"=="--release" set "XONE_APPLIANCE_DIAGNOSTICS=/DXONE_DISABLE_DIAGNOSTICS"
 if not "%~2"=="" set "XONE_APPLIANCE_OUTPUT=%~2"
@@ -86,7 +86,7 @@ if defined XONE_APPLIANCE_RELEASE (
     if errorlevel 1 exit /b 1
     "%XONE_APPLIANCE_OUTPUT%\audio-profile-tests.exe"
     if errorlevel 1 exit /b 1
-    > "%XONE_APPLIANCE_OUTPUT%\runtime-capabilities.json" echo {"RuntimeState":"memory-v1","DefaultAudioProfile":"P6","PacketTrace":false,"AudioTrace":false,"DiagnosticJournal":false}
+    > "%XONE_APPLIANCE_OUTPUT%\runtime-capabilities.json" echo {"RuntimeState":"memory-v1","DefaultAudioProfile":"P3","PacketTrace":false,"AudioTrace":false,"DiagnosticJournal":false}
 ) else if defined XONE_APPLIANCE_DIAGNOSTICS (
     > "%XONE_APPLIANCE_OUTPUT%\runtime-capabilities.json" echo {"RuntimeState":"memory-v1","PacketTrace":false,"AudioTrace":false,"DiagnosticJournal":false}
 ) else (

@@ -80,7 +80,10 @@ struct Client {
 Bytes import_header(bool ok){return {1,17,0,3,0,0,0,static_cast<uint8_t>(ok?0:1)};}
 }
 struct NativeUsbOutput::Impl {
-    struct Message {uint8_t kind,wcid;uint32_t token=0;int status=0;Bytes data;usbip::Core::Clock::time_point arrived=usbip::Core::Clock::now();};
+    struct Message {
+        uint8_t kind,wcid;uint32_t token=0;int status=0;Bytes data;
+        usbip::Core::Clock::time_point arrived=usbip::Core::Clock::now(),session_routing{},enqueued{};
+    };
     Bytes mac;usbip::Profile profile;usbip::Core core;bool audio,automatic,diagnostics;uint16_t product;uint8_t bound_wcid=0;
     SOCKET listener=INVALID_SOCKET;WSAEVENT accept_event=WSA_INVALID_EVENT;
     HANDLE wake=nullptr,timer=nullptr;std::thread thread;std::mutex mutex;
@@ -91,6 +94,8 @@ struct NativeUsbOutput::Impl {
     std::unique_ptr<LatestSnapshot> status_writer;NativeUsbOutput::StateSink state_sink;
     SessionWake *session_wake;
     usbip::Core::Clock::time_point last_status{};bool mmcss=false,mmcss_requested=false,peer_error=false;DWORD mmcss_error=0;
+    DWORD worker_tid=0;
+    SchedulingDelay session_to_mailbox,mailbox_to_dispatch;
     uint64_t worker_iterations=0,max_mailbox_delay_us=0,max_radio_batch_us=0,max_socket_dispatch_us=0;
     uint64_t timer_wakes=0,timer_late_1ms=0,timer_late_8ms=0,max_timer_lateness_us=0,max_tx_completion_dispatch_us=0;
     std::atomic_uint64_t address_revision=0;
@@ -135,6 +140,7 @@ struct NativeUsbOutput::Impl {
         std::unique_lock lock(mutex);
         if(m.kind==1 || m.kind==3){tx.clear();inbox.discard_media([](const auto &){return true;});}
         const auto media=m.kind==4;const auto wcid=m.wcid;const auto arrived=m.arrived;
+        if(m.session_routing!=usbip::Core::Clock::time_point{})m.enqueued=usbip::Core::Clock::now();
         try{inbox.push(std::move(m),media,wcid,arrived);}
         catch(const std::overflow_error &){
             const auto queued=inbox.reliable_size();lock.unlock();
@@ -147,14 +153,16 @@ struct NativeUsbOutput::Impl {
         if(!status_writer && !state_sink)return;const auto &s=core.stats();const auto now=usbip::Core::Clock::now();
         const auto current_life=std::tuple{connected,s.wcid,s.generation,peer_error,address_revision.load(),imported!=nullptr,usb_closed,last_usb_error,s.recovery_required};
         if(published_life==current_life && now-last_status<std::chrono::seconds(2))return;
-        FILETIME created{},exited{},kernel{},user{};uint64_t cpu_100ns=0;
-        if(GetThreadTimes(GetCurrentThread(),&created,&exited,&kernel,&user))cpu_100ns=(uint64_t(kernel.dwHighDateTime)<<32|kernel.dwLowDateTime)+(uint64_t(user.dwHighDateTime)<<32|user.dwLowDateTime);
+        const auto cpu_100ns=thread_cpu_100ns(GetCurrentThread());
+        const Json worker={{"ThreadId",worker_tid},{"RequestedTask",mmcss_requested?Json("Pro Audio"):Json(nullptr)},
+            {"RequestedPriority",nullptr},{"Registered",mmcss},{"RegistrationError",mmcss_error},{"PrioritySet",nullptr},
+            {"ActiveAtStartup",mmcss},{"Cpu100ns",cpu_100ns?Json(*cpu_100ns):Json(nullptr)},{"Iterations",worker_iterations}};
         const auto &init=core.initialization();const auto progress=core.progress();
         std::ostringstream json;json<<std::boolalpha<<"{\"Pid\":"<<product<<",\"Connector\":\""<<device_connector(product).name<<"\",\"UsbImported\":"<<(imported!=nullptr)<<",\"VirtualSerial\":\""<<profile.virtual_serial<<"\",\"AssociationId\":"<<association_id<<",\"RadioConnected\":"<<connected<<",\"Ready\":"<<(connected && core.ready())<<",\"Wcid\":"<<unsigned(s.wcid)<<",\"Generation\":"<<(association_id*100+s.generation)
             <<",\"Backend\":\"cpp\",\"PeerProtocolError\":"<<peer_error<<",\"Mac\":\"";
         {std::lock_guard lock(mutex);constexpr char hex[]="0123456789abcdef";for(auto b:mac)json<<hex[b>>4]<<hex[b&15];}
         json<<"\",\"PowerCommands\":"<<s.power_commands<<",\"LastPower\":\""<<s.last_power<<"\",\"UsbModeSwitchSuppressed\":"<<s.mode_suppressed<<",\"UsbClosed\":"<<usb_closed<<",\"LastUsbError\":"<<Json(last_usb_error).dump();
-        json<<",\"SnapshotSequence\":"<<++snapshot_sequence<<",\"PublishedTickMs\":"<<GetTickCount64()
+        json<<",\"RadioPid\":"<<GetCurrentProcessId()<<",\"SnapshotSequence\":"<<++snapshot_sequence<<",\"PublishedTickMs\":"<<GetTickCount64()
             <<",\"UsbPending\":{\"InterruptIn\":"<<progress.interrupt_in<<",\"ControlOut\":"<<progress.control_out
             <<",\"Capture\":"<<progress.capture<<",\"Render\":"<<progress.render
             <<",\"ResponseBytes\":"<<(imported?imported->output.size()-imported->sent:0)
@@ -162,10 +170,13 @@ struct NativeUsbOutput::Impl {
         json<<",\"RecoveryRequired\":"<<s.recovery_required<<",\"RadioAssociated\":"<<(connected && core.associated())<<",\"MailboxDroppedAudio\":"<<mailbox_dropped.load()
             <<",\"UsbImports\":"<<s.usb_imports<<",\"AnnounceReplays\":"<<s.announce_replays<<",\"CaptureWithoutUsb\":"<<s.capture_without_usb
             <<",\"Mmcss\":"<<mmcss<<",\"MmcssRequested\":"<<mmcss_requested<<",\"MmcssError\":"<<mmcss_error
-            <<",\"WorkerCpu100ns\":"<<cpu_100ns<<",\"WorkerIterations\":"<<worker_iterations<<",\"MaxMailboxDelayUs\":"<<max_mailbox_delay_us<<",\"MaxRadioBatchUs\":"<<max_radio_batch_us<<",\"MaxSocketDispatchUs\":"<<max_socket_dispatch_us
+            <<",\"AudioWorker\":"<<worker.dump()
+            <<",\"WorkerCpu100ns\":"<<cpu_100ns.value_or(0)<<",\"WorkerIterations\":"<<worker_iterations<<",\"MaxMailboxDelayUs\":"<<max_mailbox_delay_us<<",\"MaxRadioBatchUs\":"<<max_radio_batch_us<<",\"MaxSocketDispatchUs\":"<<max_socket_dispatch_us
             <<",\"UsbInitialization\":{\"Configurations\":"<<init.configurations<<",\"Interfaces\":"<<init.interfaces<<",\"InterruptIn\":"<<init.irq_in<<",\"InterruptOut\":"<<init.irq_out<<",\"InterruptDelivered\":"<<init.irq_delivered<<",\"Capture\":"<<init.capture<<",\"Render\":"<<init.render<<",\"GipCommands\":"<<init.commands<<'}';
         if(!diagnostics && !state_sink){json<<'}';if(state_sink && !state_sink(json.str(),published_life!=current_life))return;if(status_writer)status_writer->publish(json.str());published_life=current_life;last_status=now;return;}
-        json
+        const Json delays={{"SessionToCoreMailbox",session_to_mailbox.json()},{"CoreMailboxToDispatch",mailbox_to_dispatch.json()}};
+        json<<",\"SchedulingDelays\":"<<delays.dump()
+            <<",\"RenderBlockedByTx\":"<<s.render_tx_block.json().dump()<<",\"RenderWaitingForRxClock\":"<<s.render_clock_block.json().dump()
             <<",\"RxPackets\":"<<s.rx<<",\"TxPackets\":"<<s.tx<<",\"AudioBridge\":"<<audio<<",\"AudioLayoutSupported\":"<<s.layout
             <<",\"AudioRxPackets\":"<<s.audio_rx<<",\"AudioTxPackets\":"<<s.audio_tx<<",\"UsbAudioInCompletions\":"<<s.capture_slots<<",\"CaptureDroppedFrames\":"<<s.dropped
             <<",\"CaptureQueueHighWater\":"<<s.capture_high_water<<",\"RenderExpiredRequests\":"<<s.render_expired<<",\"CaptureConcealedFrames\":"<<s.concealed
@@ -245,6 +256,7 @@ struct NativeUsbOutput::Impl {
         publish();
     }
     void run(){
+        worker_tid=GetCurrentThreadId();
         wchar_t setting[2]{};const auto setting_length=GetEnvironmentVariableW(L"XONE_USB_MMCSS",setting,2);
         mmcss_requested=audio && !(setting_length==1 && setting[0]==L'0');
         DWORD task_index=0;HANDLE scheduling=mmcss_requested?AvSetMmThreadCharacteristicsW(L"Pro Audio",&task_index):nullptr;
@@ -272,7 +284,14 @@ struct NativeUsbOutput::Impl {
                     if(m.kind==1 || m.kind==3){std::lock_guard lock(mutex);tx.clear();}
                     if(m.kind==1 || m.kind==3)for(auto &client:clients)client->dead=true;
                     try{
-                        if(m.kind==17){max_tx_completion_dispatch_us=std::max(max_tx_completion_dispatch_us,static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(usbip::Core::Clock::now()-m.arrived).count()));core.complete(m.wcid,m.token,m.status);}else core.radio(m.kind,m.wcid,m.data,usbip::Core::Clock::now(),m.arrived);
+                        if(m.kind==17){
+                            const auto dispatch=usbip::Core::Clock::now();
+                            session_to_mailbox.observe(m.session_routing,m.enqueued);
+                            mailbox_to_dispatch.observe(m.enqueued,dispatch);
+                            max_tx_completion_dispatch_us=std::max(max_tx_completion_dispatch_us,
+                                static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(dispatch-m.arrived).count()));
+                            core.complete(m.wcid,m.token,m.status,dispatch);
+                        }else core.radio(m.kind,m.wcid,m.data,usbip::Core::Clock::now(),m.arrived);
                         if(m.kind==1)peer_error=false;
                     }catch(const usbip::Error &e){
                         diagnostic("peer_protocol_error",{{"association",association_id},{"wcid",m.wcid},{"error",e.what()}},true);
@@ -331,6 +350,7 @@ struct NativeUsbOutput::Impl {
             if(session_wake)session_wake->notify();
             diagnostic("usb_worker_failed",{{"association",association_id},{"error",e.what()}},true);
         }
+        core.end_scheduling_observation(usbip::Core::Clock::now());
         publish(false);if(scheduling)AvRevertMmThreadCharacteristics(scheduling);
     }
 };
@@ -350,7 +370,21 @@ void NativeUsbOutput::event_at(uint8_t kind,uint8_t wcid,std::span<const uint8_t
     {std::lock_guard lock(impl_->mutex);if(kind==1)impl_->bound_wcid=wcid;else if(kind==3)impl_->bound_wcid=0;}
     impl_->post({kind,wcid,0,0,{data.begin(),data.end()},arrived});
 }
-std::vector<RawGipTransmit> NativeUsbOutput::poll(){std::lock_guard lock(impl_->mutex);if(!impl_->error.empty())throw usbip::Error(impl_->error);auto out=std::move(impl_->tx);impl_->tx.clear();return out;}
-void NativeUsbOutput::complete(uint8_t wcid,uint32_t token,int status){complete_at(wcid,token,status,usbip::Core::Clock::now());}
-void NativeUsbOutput::complete_at(uint8_t wcid,uint32_t token,int status,Time finished){impl_->post({17,wcid,token,status,{},finished});}
+std::vector<RawGipTransmit> NativeUsbOutput::poll(){
+    std::vector<RawGipTransmit> out;
+    Time polled;
+    {
+        std::lock_guard lock(impl_->mutex);
+        if(!impl_->error.empty())throw usbip::Error(impl_->error);
+        if(impl_->tx.empty())return out;
+        out.swap(impl_->tx);
+        polled=Time::clock::now();
+    }
+    for(auto &request:out)if(request.audio)request.session_polled=polled;
+    return out;
+}
+void NativeUsbOutput::complete(uint8_t wcid,uint32_t token,int status){complete_at(wcid,token,status,{usbip::Core::Clock::now()});}
+void NativeUsbOutput::complete_at(uint8_t wcid,uint32_t token,int status,RawGipCompletionTiming timing){
+    impl_->post({17,wcid,token,status,{},timing.finished,timing.session_routing});
+}
 }

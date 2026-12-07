@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
-#include "diagnostic_log.hpp"
+#include "scheduling_status.hpp"
+#include <atomic>
 #include <avrt.h>
 #include <cwchar>
 #include <type_traits>
@@ -45,12 +46,22 @@ inline ExperimentalAudioProfile parse_audio_profile(const wchar_t *profile,const
         (p==1 || p==3 || p==5 || p==6)?MmcssMode::normal:MmcssMode::off,
         (p==2 || p==3 || p==6)?MmcssMode::normal:MmcssMode::off};
 }
+inline bool has_explicit_audio_profile()noexcept{
+    wchar_t unused[1]{};
+    return GetEnvironmentVariableW(L"XONE_AUDIO_PROFILE",unused,1)!=0;
+}
+inline void inherit_configured_audio_profile(const Json &config){
+    if(has_explicit_audio_profile())return;
+    const auto profile=configured_audio_profile(config);
+    if(!profile.empty() && !SetEnvironmentVariableW(L"XONE_AUDIO_PROFILE",profile.c_str()))
+        throw std::runtime_error("Cannot configure the radio audio profile");
+}
 inline ExperimentalAudioProfile experimental_audio_profile()noexcept{
     wchar_t profile[32]{},common[32]{},rx[32]{};
     const auto pn=GetEnvironmentVariableW(L"XONE_AUDIO_PROFILE",profile,32);
     if(pn>=32)return {-2,MmcssMode::invalid,MmcssMode::invalid,MmcssMode::invalid};
-#ifdef XONE_DEFAULT_AUDIO_PROFILE_P6
-    if(!pn)return parse_audio_profile(L"P6",nullptr,nullptr);
+#ifdef XONE_DEFAULT_AUDIO_PROFILE_P3
+    if(!pn)return parse_audio_profile(L"P3",nullptr,nullptr);
 #endif
     const auto cn=GetEnvironmentVariableW(L"XONE_MMCSS_MODE",common,32);
     const auto rn=GetEnvironmentVariableW(L"XONE_MMCSS_RX_MODE",rx,32);
@@ -80,6 +91,39 @@ struct MmcssApi {
     static BOOL leave(HANDLE handle)noexcept{return AvRevertMmThreadCharacteristics(handle);}
     static DWORD error()noexcept{return GetLastError();}
 };
+struct MmcssRegistration {
+    DWORD tid=0,registration_error=0,priority_error=0,revert_error=0;
+    MmcssMode mode=MmcssMode::off;
+    AVRT_PRIORITY priority=AVRT_PRIORITY_NORMAL;
+    bool registered=false,priority_set=false,active=false;
+
+    bool matches(MmcssMode requested)const noexcept{
+        return tid && mode==requested && (requested==MmcssMode::off ||
+            (requested!=MmcssMode::invalid && registered && priority_set && active));
+    }
+    Json json(HANDLE thread)const{
+        if(!tid)return nullptr;
+        const bool requested=mode==MmcssMode::normal || mode==MmcssMode::session_high;
+        const auto cpu=thread_cpu_100ns(thread);
+        return {{"ThreadId",tid},{"RequestedMode",mmcss_mode_name(mode)},
+            {"RequestedTask",requested?Json("Pro Audio"):Json(nullptr)},
+            {"RequestedPriority",requested?Json(priority==AVRT_PRIORITY_HIGH?"HIGH":"NORMAL"):Json(nullptr)},
+            {"Registered",registered},{"RegistrationError",registration_error},
+            {"PrioritySet",priority_set},{"PriorityError",priority_error},{"ActiveAtStartup",active},
+            {"RollbackError",revert_error},{"Cpu100ns",cpu?Json(*cpu):Json(nullptr)}};
+    }
+};
+// Each worker publishes its startup result once. The existing thread owner
+// samples CPU through its own handle during the normal status publication.
+class PublishedMmcss {
+    MmcssRegistration value_;
+    std::atomic_bool ready_{false};
+public:
+    void publish(const MmcssRegistration &value)noexcept{
+        value_=value;ready_.store(true,std::memory_order_release);
+    }
+    MmcssRegistration read()const noexcept{return ready_.load(std::memory_order_acquire)?value_:MmcssRegistration{};}
+};
 struct MmcssJournal {
     unsigned endpoint=0;
     void operator()(const char *phase,MmcssRole role,AVRT_PRIORITY priority,DWORD index,bool ok,DWORD error)const noexcept{
@@ -102,27 +146,38 @@ template<class Api=MmcssApi,class Reporter=MmcssJournal>
 class ScopedExperimentalMmcss {
     HANDLE handle_=nullptr;DWORD index_=0;
     MmcssRole role_;AVRT_PRIORITY priority_;Reporter report_;
+    MmcssRegistration registration_;
     void leave()noexcept{
         const bool ok=Api::leave(handle_)!=FALSE;const auto error=ok?ERROR_SUCCESS:Api::error();
         report_("revert",role_,priority_,index_,ok,error);
+        registration_.revert_error=error;
         if(ok)handle_=nullptr;
+        registration_.active=handle_!=nullptr;
     }
 public:
     explicit ScopedExperimentalMmcss(MmcssRole role)noexcept:ScopedExperimentalMmcss(role,experimental_mmcss_mode(role),Reporter{}){}
     explicit ScopedExperimentalMmcss(MmcssRole role,MmcssMode mode,Reporter report={})noexcept:
         role_(role),priority_(mode==MmcssMode::session_high && role==MmcssRole::session?AVRT_PRIORITY_HIGH:AVRT_PRIORITY_NORMAL),report_(std::move(report)){
+        registration_.tid=GetCurrentThreadId();registration_.mode=mode;registration_.priority=priority_;
         if(mode==MmcssMode::off){
             if(experimental_audio_profile().profile>=0)report_("disabled",role_,priority_,index_,true,ERROR_SUCCESS);
             return;
         }
-        if(mode==MmcssMode::invalid){report_("invalid_mode",role_,priority_,index_,false,ERROR_INVALID_PARAMETER);return;}
+        if(mode==MmcssMode::invalid){
+            registration_.registration_error=ERROR_INVALID_PARAMETER;
+            report_("invalid_mode",role_,priority_,index_,false,ERROR_INVALID_PARAMETER);return;
+        }
         handle_=Api::join(&index_);const auto error=handle_?ERROR_SUCCESS:Api::error();
+        registration_.registered=registration_.active=handle_!=nullptr;
+        registration_.registration_error=error;
         report_("register",role_,priority_,index_,handle_!=nullptr,error);
         if(!handle_)return;
         const bool ok=Api::priority(handle_,priority_)!=FALSE;const auto priority_error=ok?ERROR_SUCCESS:Api::error();
+        registration_.priority_set=ok;registration_.priority_error=priority_error;
         report_("priority",role_,priority_,index_,ok,priority_error);
         if(!ok)leave(); // Roll back a partial registration; retry on exit if revert failed.
     }
+    const MmcssRegistration &registration()const noexcept{return registration_;}
     ~ScopedExperimentalMmcss(){if(handle_)leave();}
     ScopedExperimentalMmcss(const ScopedExperimentalMmcss &)=delete;
     ScopedExperimentalMmcss &operator=(const ScopedExperimentalMmcss &)=delete;
@@ -131,9 +186,10 @@ public:
 // invokes this on its jthread, so construction, work and cleanup share one TID.
 // The USB loop, stop token and exception handling remain owned by Receiver.
 template<class Api=MmcssApi,class Reporter=MmcssJournal,class Work>
-void run_receiver_mmcss_worker(unsigned endpoint,Work &&work,Reporter report={}){
+void run_receiver_mmcss_worker(unsigned endpoint,Work &&work,Reporter report={},PublishedMmcss *published=nullptr){
     if constexpr(std::is_same_v<Reporter,MmcssJournal>)report.endpoint=endpoint;
     ScopedExperimentalMmcss<Api,Reporter> scope(MmcssRole::receiver,experimental_receiver_mmcss_mode(),std::move(report));
+    if(published)published->publish(scope.registration());
     std::forward<Work>(work)();
 }
 }

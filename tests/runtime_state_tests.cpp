@@ -56,7 +56,20 @@ int wmain(int argc,wchar_t **argv){try{
         RuntimeState memory(argv[2],true);
         const auto identity=process_identity(GetCurrentProcess(),GetCurrentProcessId());
         memory.publish(RuntimeState::host,Json({{"Phase","Testing"},{"Process",identity}}).dump());
-        memory.publish(RuntimeState::running,Json({{"Running",true},{"Worker",identity}}).dump());
+        memory.publish(RuntimeState::running,Json({{"Running",true},{"Worker",identity},{"Radio",identity}}).dump());
+        const auto now=GetTickCount64();
+        const Json audio_schedule={{"RadioPid",GetCurrentProcessId()},{"PublishedTickMs",now},{"TxMediaQueueDrops",0},
+            {"Profile",{{"Selected","P3"},{"Applied","P3"},{"State","Applied"}}},
+            {"Delays",{{"CoreToSession",{{"Count",10},{"MaxUs",8000},{"Over1ms",4}}}}},
+            {"Rx",{{"0x84",{{"Depth",4},{"SubmissionErrors",0}}}}}};
+        const Json controller={{"Wcid",1},{"SessionGeneration",5},{"Mac","fixture-mac"},
+            {"UsbTx",{{"AudioPackets",8},{"MaxUs",2000},{"AudioStartGapBuckets",{0,0,8}}}}};
+        const Json radio={{"AudioScheduling",audio_schedule},{"Controllers",Json::array({controller})}};
+        memory.publish(RuntimeState::radio,radio.dump());
+        Json slot={{"RadioPid",GetCurrentProcessId()},{"Wcid",1},{"AssociationId",2},{"Generation",3},{"PublishedTickMs",now},
+            {"VirtualSerial","fixture-private"},{"RenderRephases",2},{"RenderPcmDiscardedFrames",0},
+            {"RenderBlockedByTx",{{"Episodes",2},{"MaxUs",17000}}}};
+        memory.publish(0,slot.dump());
         until([&]{return memory.read(RuntimeState::host).value("Phase",std::string{})=="Testing";});
         std::cout<<"READY"<<std::endl;return WaitForSingleObject(memory.stop_event(),15000)==WAIT_OBJECT_0?0:1;
     }

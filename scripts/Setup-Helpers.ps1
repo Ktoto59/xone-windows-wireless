@@ -209,6 +209,7 @@ function Set-XoneSetupConfig([string]$Root,[string]$AdapterId,$Entries){
     $value=[ordered]@{Version=1;AdapterInstanceId=$AdapterId;Devices=@($Entries)}
     $previous=Read-XoneJson $path
     if($previous -and $previous.BridgeBackend){$value.BridgeBackend=[string]$previous.BridgeBackend}
+    if($previous -and $previous.AudioProfile){$value.AudioProfile=[string]$previous.AudioProfile}
     try{Write-XoneJson $temporary $value;[void](Read-XoneDeviceConfig $temporary);Write-XoneJson $path $value}
     finally{if(Test-Path -LiteralPath $temporary){Remove-Item -LiteralPath $temporary}}
 }

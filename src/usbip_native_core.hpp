@@ -6,6 +6,7 @@
 #include "device_connector.hpp"
 #include "radio_render_timing.hpp"
 #include "adaptive_render_timing.hpp"
+#include "scheduling_status.hpp"
 namespace xone::usbip {
 // Owned by one USB/audio thread. No transport IO/sleeps; diagnostics enqueue only.
 class Core {
@@ -15,6 +16,16 @@ public:
     // be inspected without enabling packet logging. No payloads are retained.
     struct Initialization {
         uint64_t configurations=0,interfaces=0,irq_in=0,irq_out=0,irq_delivered=0,capture=0,render=0,commands=0;
+    };
+    struct RenderTxBlock {
+        uint64_t completed=0,expired=0,cancelled=0,failed=0,reset=0,reimported=0,detached=0,teardown=0,total_us=0;
+        SchedulingDelay delay;
+        Json json()const;
+    };
+    struct RenderClockBlock {
+        uint64_t over_period=0,rephases_on_resume=0;
+        SchedulingDelay delay;
+        Json json()const;
     };
     struct Stats {
         uint8_t wcid=0;uint64_t generation=0,rx=0,tx=0,audio_rx=0,audio_tx=0,capture_slots=0,dropped=0;
@@ -30,10 +41,13 @@ public:
         // Frame = 1 ms / 192 bytes of stereo PCM. USB success is not RF receipt.
         uint64_t pcm_received=0,pcm_enqueued=0,pcm_completed=0,pcm_discarded=0,pcm_cancelled=0,pcm_uncertain=0,pcm_pending=0;
         uint64_t pcm_last_enqueued=0,pcm_gap_frames=0,pcm_order_errors=0;
+        RenderTxBlock render_tx_block;
+        RenderClockBlock render_clock_block;
         std::array<uint64_t,7> render_send_gaps{}; // <4, <7, <=9, <=12, <=20, <=32, >32 ms
     };
 private:
     enum class Kind {irq_in,irq_out,capture,render};
+    enum class TxEnd {completed,expired,cancelled,failed,reset,reimported,detached,teardown};
     struct Pending {
         Request request;Kind kind;bool staged=false;uint32_t token=0;Clock::time_point deadline,media_deadline;std::stop_source cancellation{std::nostopstate};
         bool media_lost=false;uint32_t lost_slots=0,sending_slots=0;
@@ -44,6 +58,7 @@ private:
         std::array<uint64_t,8> trace_flight{};
         uint64_t trace_first=0,trace_urb_ordinal=0;
         AudioReason trace_reason=AudioReason::cleanup;
+        Clock::time_point render_block_deadline{};
     };
     // One aligned millisecond of stereo PCM; ownership survives aggregation of
     // short USB requests, so expiring/unlinking one request cannot erase another.
@@ -61,7 +76,8 @@ private:
     uint32_t next_token_=0;uint8_t capture_sequence_=1,render_sequence_=1;
     Clock::time_point capture_deadline_{};
     Clock::time_point radio_last_{},render_deadline_{};
-    Clock::time_point render_last_enqueued_{};
+    Clock::time_point render_last_enqueued_{},render_clock_block_start_{};
+    std::chrono::nanoseconds render_clock_block_period_{};
     RadioRenderTiming render_timing_;
     RenderPeriodTiming headset_render_timing_;
     AudioTraceWriter trace_;
@@ -87,11 +103,17 @@ private:
     void expire_render(uint32_t seq,Clock::time_point now);
     Completion render_result(const Pending &p,bool expired)const;
     void bad_audio(Clock::time_point now);
-    void recover_usb(const char *reason);
+    void recover_usb(const char *reason,Clock::time_point now);
     bool cancel(uint32_t seq,bool unlink=false);
     uint32_t transmit(uint32_t seq,Bytes data,bool audio,Clock::time_point now);
-    void clear_audio();
-    void reset();
+    void observe_tx_block(Pending &p,Clock::time_point now);
+    void end_tx_block(Pending &p,Clock::time_point now,TxEnd end);
+    void end_tx_block(Clock::time_point now,TxEnd end);
+    void begin_clock_block(Clock::time_point now);
+    bool end_clock_block(Clock::time_point now);
+    void clear_audio(Clock::time_point now);
+    void reset(Clock::time_point now);
+    void detach(Clock::time_point now,TxEnd end);
     void pump(Clock::time_point now);
 public:
     Core(const Profile &profile,bool audio);
@@ -111,7 +133,10 @@ public:
         connector_.pid==0x0b32?headset_render_timing_.period():render_timing_.period();}
     const Initialization &initialization()const{return initialization_;}
     void imported();
-    void detached();
+    void detached(){detach(Clock::now(),TxEnd::detached);}
+    void end_scheduling_observation(Clock::time_point now){
+        end_tx_block(now,TxEnd::teardown);end_clock_block(now);
+    }
     void submit(Request request,Clock::time_point now=Clock::now());
     void radio(uint8_t kind,uint8_t wcid,std::span<const uint8_t> data,Clock::time_point now=Clock::now(),std::optional<Clock::time_point> arrived={});
     void complete(uint8_t wcid,uint32_t token,int32_t status,Clock::time_point now=Clock::now());

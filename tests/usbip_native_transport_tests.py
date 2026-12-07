@@ -285,7 +285,11 @@ class NativeTransportTests(unittest.TestCase):
         self.assertEqual(exact(restored,320)[:8],bytes.fromhex('0111000300000000'))
         configure(restored);audio()
         self.assertEqual(render(restored,11),(0,1584))
-        wait_for(lambda s:s['Ready'] and s['UsbImported'] and not s['RecoveryRequired'])
+        telemetry=wait_for(lambda s:s['Ready'] and s['UsbImported'] and s.get('AudioTxPackets')==1)
+        self.assertTrue(telemetry['AudioWorker']['ThreadId'])
+        self.assertEqual(telemetry['RadioPid'], self.process.pid)
+        for stage in ('SessionToCoreMailbox', 'CoreMailboxToDispatch'):
+            self.assertEqual(telemetry['SchedulingDelays'][stage]['Count'], 2)
         restored.close();self.stop()
         rows=[json.loads(line) for path in Path(directory).glob('anomalies-*.jsonl')
               for line in path.read_text(encoding='utf-8').splitlines()]

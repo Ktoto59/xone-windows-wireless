@@ -62,7 +62,7 @@ Use Windows x64, Visual Studio C++ Build Tools, a Windows SDK and Inno Setup:
 ```
 
 The default builder uses `Build-Appliance.cmd --release outputs\appliance-release`
-with P6. The release runtime disables lifecycle and anomaly journals, health
+with P3 for RC.8.3 Preview. The release runtime disables lifecycle and anomaly journals, health
 files, AudioTrace and verbose packet tracing at compile time. Live status and
 operational counters use shared memory. Maintenance results and recovery
 backups remain local.

@@ -1,6 +1,6 @@
 ; SPDX-License-Identifier: GPL-2.0-or-later
 #ifndef AppVersion
-  #define AppVersion "0.1.0-rc.8"
+  #define AppVersion "0.1.0-rc.8.3-preview.1"
 #endif
 #ifndef StageDir
   #error StageDir must point to a verified public release stage

@@ -24,6 +24,7 @@
 #include "usb_attach_recovery.hpp"
 #include "peer_recovery_backoff.hpp"
 #include "diagnostic_log.hpp"
+#include "experimental_mmcss.hpp"
 #include "runtime_state.hpp"
 #include <iostream>
 namespace {
@@ -308,7 +309,15 @@ class Host {
         xone::diagnostic("radio_retry_scheduled",{{"reason",retry_reason_},{"failures",radio_retry_.failures()},{"delay_seconds",radio_retry_.delay().count()}},true);
     }
 public:
-    explicit Host(const std::wstring &selected={}){config_=read(root/L"config/devices.local.json");registry_=read(root/L"config/paired-devices.local.json");if(!registry_.contains("Devices"))registry_={{"Version",1},{"Devices",Json::array()}};if(!selected.empty())config_["AdapterInstanceId"]=xone::utf8(selected);for(size_t n=0;n<peers_.size();++n)peers_[n].model={"slot-"+std::to_string(n),"","000000000000",0,static_cast<uint16_t>(33400+2*n),false};}
+    explicit Host(const std::wstring &selected={}){
+        config_=read(root/L"config/devices.local.json");
+        // CreateProcessW inherits this host's environment on every radio restart.
+        xone::inherit_configured_audio_profile(config_);
+        registry_=read(root/L"config/paired-devices.local.json");
+        if(!registry_.contains("Devices"))registry_={{"Version",1},{"Devices",Json::array()}};
+        if(!selected.empty())config_["AdapterInstanceId"]=xone::utf8(selected);
+        for(size_t n=0;n<peers_.size();++n)peers_[n].model={"slot-"+std::to_string(n),"","000000000000",0,static_cast<uint16_t>(33400+2*n),false};
+    }
     void run(){
 
         // Change notifications own the idle wait. No console or UI is shown.
@@ -377,11 +386,14 @@ int main_host(std::wstring_view argument){
                 return 0;
             }
             Json slots=Json::array();for(size_t n=0;n<16;++n)slots.push_back(memory.read(n,100));
-            std::cout<<Json({{"Host",memory.read(xone::RuntimeState::host,100)},{"Runtime",memory.read(xone::RuntimeState::running,100)},{"Radio",memory.read(xone::RuntimeState::radio,100)},{"Slots",slots}}).dump()<<std::endl;
+            std::cout<<Json({{"Host",memory.read(xone::RuntimeState::host,100)},{"Runtime",memory.read(xone::RuntimeState::running,100)},{"Radio",memory.read(xone::RuntimeState::radio,100)},{"Slots",slots},{"ReadTickMs",GetTickCount64()}}).dump()<<std::endl;
             return 0;
         }catch(const std::exception &){if(argument==L"--status"){std::cout<<"{}"<<std::endl;return 0;}return 3;}
     }
-    if(argument==L"--validate-config"){xone::appliance_devices(read(root/L"config/devices.local.json"));return 0;}
+    if(argument==L"--validate-config"){
+        const auto config=read(root/L"config/devices.local.json");
+        xone::appliance_devices(config);xone::configured_audio_profile(config);return 0;
+    }
     Handle setup_gate(OpenMutexW(SYNCHRONIZE,FALSE,L"Global\\xone-windows-wireless-setup"));
     if(setup_gate.value || GetLastError()!=ERROR_FILE_NOT_FOUND)return 1;
     xone::initialize_diagnostics("host",root/L"work/diagnostics/cpp");

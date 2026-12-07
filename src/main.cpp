@@ -311,6 +311,7 @@ class Receiver {
     xone::RadioEventQueue events_;
     xone::SessionWake *wake_;
     std::array<xone::UsbRxStats,2> rx_stats_;
+    std::array<xone::PublishedMmcss,2> mmcss_;
     unsigned depth_=xone::default_usb_rx_depth;
     bool invalid_depth_=false;
     std::atomic_uint64_t count_=0;
@@ -382,7 +383,7 @@ public:
                     {std::lock_guard lock(mutex_); if (error_.empty()) error_=e.what();}
                     if(wake_)wake_->notify();
                 }
-                });
+                },xone::MmcssJournal{},&mmcss_[pipe-0x84]);
             });
         }
     }
@@ -396,6 +397,8 @@ public:
         events_.drain_into(batch);
         return !events_.empty();
     }
+    xone::MmcssRegistration mmcss_registration(size_t index)const noexcept{return mmcss_[index].read();}
+    HANDLE worker_handle(size_t index)noexcept{return index<threads_.size()?threads_[index].native_handle():nullptr;}
     xone::Json telemetry(){
         uint64_t drops;
         size_t high_water;
@@ -504,7 +507,8 @@ int radio_test(const Options &opt,bool controller=false,bool run=false) {
             {std::ofstream file(temporary,std::ios::binary|std::ios::trunc);if(!file || !file.write(text.data(),static_cast<std::streamsize>(text.size())))throw std::runtime_error("Cannot write controller status");}
             if(!MoveFileExW(temporary.c_str(),destination.c_str(),MOVEFILE_REPLACE_EXISTING))throw std::runtime_error("Cannot replace controller status file");
         },[&]{return !opt.stop_file.empty() && std::filesystem::exists(opt.stop_file);});
-        uint64_t session_ticks=0,max_wake_us=0,max_batch_us=0,max_rx_to_session_us=0;
+        const auto profile=xone::experimental_audio_profile();
+        uint64_t session_ticks=0,session_iterations=0,radio_snapshot_sequence=0,max_wake_us=0,max_batch_us=0,max_rx_to_session_us=0;
         std::string previous_status;
         xone::StatusSchedule status_schedule(opt.verbose?std::chrono::milliseconds(100):std::chrono::milliseconds(2000));
         auto save_status=[&](bool running){
@@ -546,6 +550,23 @@ int radio_test(const Options &opt,bool controller=false,bool run=false) {
             json<<"],\"RecentRadioRemovals\":[";bool first_removal=true;
             for(const auto &r:session.removals()){if(!first_removal)json<<',';first_removal=false;json<<"{\"Mac\":\""<<r.mac<<"\",\"Reason\":\""<<r.reason<<"\",\"Wcid\":"<<unsigned(r.wcid)<<",\"TickMs\":"<<r.tick_ms<<'}';}
             auto schedule_stats=receiver.telemetry();
+            const auto main_mmcss=scheduling.registration(),tx_mmcss=session.tx_mmcss_registration();
+            const auto rx84=receiver.mmcss_registration(0),rx85=receiver.mmcss_registration(1);
+            const bool observed=main_mmcss.tid && tx_mmcss.tid && rx84.tid && rx85.tid;
+            const bool applied=running && observed && profile.profile>=0 && main_mmcss.matches(profile.session) &&
+                tx_mmcss.matches(profile.media_tx) && rx84.matches(profile.receiver) && rx85.matches(profile.receiver);
+            schedule_stats["Profile"]={{"Selected",profile.id()},{"Applied",applied?xone::Json(profile.id()):xone::Json(nullptr)},
+                {"State",!running?"Stopped":profile.profile==-2?"Invalid":profile.profile==-1?"Legacy":
+                    !tx_mmcss.tid && !(run && opt.native_usb && raw_output)?"Unavailable":!observed?"Pending":applied?"Applied":"Degraded"}};
+            schedule_stats["Workers"]={{"Session",main_mmcss.json(GetCurrentThread())},{"Receiver84",rx84.json(receiver.worker_handle(0))},
+                {"Receiver85",rx85.json(receiver.worker_handle(1))},{"MediaTx",tx_mmcss.json(session.tx_worker_handle())}};
+            schedule_stats["SessionIterations"]=session_iterations;
+            schedule_stats["Delays"]=session.scheduling_delays();
+            if(memory){
+                schedule_stats["RadioPid"]=GetCurrentProcessId();
+                schedule_stats["SnapshotSequence"]=++radio_snapshot_sequence;
+                schedule_stats["PublishedTickMs"]=GetTickCount64();
+            }
             schedule_stats["MaxUserSessionWakeUs"]=max_wake_us;
             schedule_stats["MaxSessionBatchUs"]=max_batch_us;
             schedule_stats["MaxUserRxToSessionUs"]=max_rx_to_session_us;
@@ -565,6 +586,7 @@ int radio_test(const Options &opt,bool controller=false,bool run=false) {
         batch.reserve(xone::ControlMediaQueue<xone::RadioEvent>::batch_size);
         try {
             while (!interrupted && std::chrono::steady_clock::now()<end && !(memory && memory->radio_stopped()) && !(runtime_files && runtime_files->stop_requested())) {
+                ++session_iterations;
                 const auto notified=wake.take_timestamp();
                 const auto batch_started=std::chrono::steady_clock::now();
                 if(notified!=std::chrono::steady_clock::time_point{})

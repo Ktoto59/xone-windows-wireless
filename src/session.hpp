@@ -47,6 +47,7 @@ class Session {
     std::unique_ptr<RadioTxQueue> tx_queue_;
     std::vector<RadioTxQueue::Result> tx_results_;
     uint64_t tx_media_drops_=0;
+    SchedulingDelay core_to_session_,session_to_tx_,tx_queue_to_start_,tx_operation_,tx_result_to_session_;
     AudioTraceWriter audio_trace_;
     uint64_t tx_epoch_=0;
     bool trace_;
@@ -73,6 +74,9 @@ public:
     void process(const RadioEvent &event);
     void tick(std::chrono::steady_clock::time_point now=std::chrono::steady_clock::now(),bool periodic=true);
     uint64_t tx_media_drops()const{return tx_media_drops_;}
+    MmcssRegistration tx_mmcss_registration()const noexcept{return tx_queue_?tx_queue_->mmcss_registration():MmcssRegistration{};}
+    HANDLE tx_worker_handle()noexcept{return tx_queue_?tx_queue_->worker_handle():nullptr;}
+    Json scheduling_delays()const;
     void close();
     uint64_t inputs() const { return inputs_; }
     uint64_t authenticated() const { return authenticated_; }

@@ -374,8 +374,14 @@ void Session::process(const RadioEvent &e) {
     default: break;
     }
 }
+Json Session::scheduling_delays()const{
+    return {{"CoreToSession",core_to_session_.json()},{"SessionToTxQueue",session_to_tx_.json()},
+        {"TxQueueToStart",tx_queue_to_start_.json()},{"TxOperation",tx_operation_.json()},
+        {"TxResultToSession",tx_result_to_session_.json()}};
+}
 void Session::tick(std::chrono::steady_clock::time_point now,bool periodic) {
-    if(tx_queue_)tx_queue_->poll_into(tx_results_);
+    RadioTxQueue::Clock::time_point polled{};
+    if(tx_queue_)tx_queue_->poll_into(tx_results_,&polled);
     for(const auto &result:tx_results_){
         if(!result.wcid || result.wcid>16 || !clients_[result.wcid-1] || clients_[result.wcid-1]->tx_epoch!=result.epoch)continue;
         auto &stats=clients_[result.wcid-1]->usb_tx;stats.packets+=result.packets;stats.over_8ms+=result.over_8ms;
@@ -384,6 +390,9 @@ void Session::tick(std::chrono::steady_clock::time_point now,bool periodic) {
         stats.max_start_lateness_us=std::max(stats.max_start_lateness_us,result.start_lateness_us);
         if(result.audio){
             stats.audio_packets+=result.packets;
+            tx_queue_to_start_.observe(result.enqueued,result.started);
+            tx_operation_.observe(result.started,result.usb_result);
+            tx_result_to_session_.observe(result.usb_result,polled);
             if(result.queue_us>1000)++stats.audio_queue_over_1ms;
             if(result.queue_us>4000)++stats.audio_queue_over_4ms;
             if(result.queue_us>8000)++stats.audio_queue_over_8ms;
@@ -396,7 +405,8 @@ void Session::tick(std::chrono::steady_clock::time_point now,bool periodic) {
         }else stats.control_packets+=result.packets;
         if(result.status==-18)++stats.expired;else if(result.status)++stats.failed;
         if(result.status && result.status!=-18){stats.last_error_status=result.status;stats.last_native_error=result.native_error;stats.last_error_bytes=result.transferred;}
-        if(raw_output_)raw_output_->complete_at(result.wcid,result.token,result.status,result.finished);
+        if(raw_output_)raw_output_->complete_at(result.wcid,result.token,result.status,{result.finished,
+            result.audio && result.usb_result!=RadioTxQueue::Clock::time_point{}?RadioTxQueue::Clock::now():RadioTxQueue::Clock::time_point{}});
     }
     auto requests=raw_output_?raw_output_->poll():std::vector<RawGipTransmit>{};
     if(raw_output_)for(auto &fault:raw_output_->faults()){
@@ -413,6 +423,7 @@ void Session::tick(std::chrono::steady_clock::time_point now,bool periodic) {
     }
     prioritize_control(requests);
     for(const auto &request:requests){
+        if(request.audio)core_to_session_.observe(request.core_enqueued,request.session_polled);
         auto rejected=[&](int status,AudioReason reason){
             if(audio_trace_.enabled() && request.audio && request.trace.stream){AudioTraceEvent e;e.at_ns=audio_trace_ns(std::chrono::steady_clock::now());e.kind=static_cast<uint64_t>(AudioEvent::drop);
                 e.reason=static_cast<uint64_t>(reason);e.token=request.token;e.status=status;audio_trace_.emit(e,request.trace);}
@@ -439,10 +450,11 @@ void Session::tick(std::chrono::steady_clock::time_point now,bool periodic) {
             work.trace=request.trace;
             work.packets.reserve(packets.size());
             for(const auto &p:packets)work.packets.push_back(client.prepare(p,request.audio));
-            if(!tx_queue_->push(std::move(work),&audio_trace_)){
+            RadioTxQueue::Clock::time_point enqueued{};
+            if(!tx_queue_->push(std::move(work),&audio_trace_,request.audio?&enqueued:nullptr)){
                 if(request.audio)++tx_media_drops_;
                 rejected(request.audio?-18:-19,AudioReason::queue_full);
-            }
+            }else if(request.audio)session_to_tx_.observe(request.session_polled,enqueued);
         }else{
             for(const auto &p:packets)clients_[request.wcid-1]->transmit(p,request.audio);
             raw_output_->complete(request.wcid,request.token,0);

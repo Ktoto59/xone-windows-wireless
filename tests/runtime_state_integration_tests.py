@@ -25,10 +25,34 @@ class RuntimeStateIntegrationTests(unittest.TestCase):
                 shutil.copy2(candidate/name, output/name)
             stale = root/'work/maintenance-status.json'
             stale.write_text('{"Phase":"Stale","Process":{"Pid":0}}', encoding='utf-8')
+            (root/'release-manifest.json').write_text('{"Version":"0.1.0-rc.8.3-preview.1"}', encoding='utf-8')
+            profile_config = root/'config/devices.local.json'
+            profile_config.parent.mkdir()
+            profile_config.write_text('{"Version":1,"IdlePowerEnabled":false,"Devices":[]}', encoding='utf-8')
             script = root/'query.ps1'
             script.write_text('param($Helpers,$Root)\n. $Helpers\n'
                               'Read-XoneJson (Join-Path $Root "work/maintenance-status.json") | '
                               'ConvertTo-Json -Depth 8\n', encoding='utf-8-sig')
+            powershell = Path(os.environ['SystemRoot'])/'System32/WindowsPowerShell/v1.0/powershell.exe'
+            runner = [str(powershell), '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File']
+            for profile in ('P6', 'P3'):
+                subprocess.run([*runner, str(ROOT/'scripts/Set-AudioSchedulingProfile.ps1'),
+                                '-Root', str(root), '-Profile', profile], check=True, capture_output=True)
+                self.assertEqual(json.loads(profile_config.read_text(encoding='utf-8')),
+                                 {'Version': 1, 'IdlePowerEnabled': False, 'Devices': [], 'AudioProfile': profile})
+            compare = root/'compare.ps1'
+            compare.write_text(
+                'param($Script,$Root,$Change)\n'
+                "$ErrorActionPreference = 'Stop'\n"
+                '$a = & $Script -Root $Root | ConvertFrom-Json\n'
+                '$a.Delays.CoreToSession.Count = 6\n'
+                '$a.Slots[0].Stats.RenderRephases = 1\n'
+                'switch ($Change) {\n'
+                '    RadioProcessChanged { $a.RadioPid += 1 }\n'
+                '    AssociationChanged { $a.Slots[0].AssociationId += 1 }\n'
+                '    GenerationChanged { $a.Slots[0].Generation += 1 }\n'
+                '}\n'
+                '& $Script -Root $Root -Previous $a\n', encoding='utf-8')
             before = {p.relative_to(root): p.stat().st_mtime_ns for p in root.rglob('*') if p.is_file()}
             server = subprocess.Popen([str(candidate/'runtime-state-tests.exe'), '--serve', str(root)],
                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -37,11 +61,31 @@ class RuntimeStateIntegrationTests(unittest.TestCase):
                 state = json.loads(subprocess.check_output([str(output/'xone-background.exe'), '--status'], text=True))
                 self.assertEqual(state['Host']['Phase'], 'Testing')
                 self.assertEqual(state['Host']['Process']['Pid'], server.pid)
-                powershell = Path(os.environ['SystemRoot'])/'System32/WindowsPowerShell/v1.0/powershell.exe'
-                result = subprocess.check_output([str(powershell), '-NoProfile', '-ExecutionPolicy', 'Bypass',
-                                                  '-File', str(script), str(ROOT/'scripts/Setup-Helpers.ps1'),
+                self.assertGreaterEqual(state['ReadTickMs'], state['Radio']['AudioScheduling']['PublishedTickMs'])
+                result = subprocess.check_output([*runner, str(script), str(ROOT/'scripts/Setup-Helpers.ps1'),
                                                   str(root)], text=True, encoding='utf-8')
                 self.assertEqual(json.loads(result)['Phase'], 'Testing')
+                snapshot_script = ROOT/'scripts/Get-AudioSchedulingStatus.ps1'
+                for expected in ('Comparable', 'RadioProcessChanged', 'AssociationChanged', 'GenerationChanged'):
+                    command = [*runner, str(compare), str(snapshot_script), str(root), expected]
+                    compact = subprocess.check_output(command, text=True, encoding='utf-8')
+                    self.assertNotIn('fixture-private', compact)
+                    self.assertNotIn('fixture-mac', compact)
+                    data = json.loads(compact)
+                    self.assertEqual(data['Profile']['Applied'], 'P3')
+                    self.assertEqual(data['RuntimeVersion'], '0.1.0-rc.8.3-preview.1')
+                    self.assertIsNotNone(data['RadioSnapshotAgeMs'])
+                    delta = data['Comparison']
+                    if expected == 'RadioProcessChanged':
+                        self.assertEqual(delta['State'], expected)
+                        self.assertIsNone(delta['Delays'])
+                    else:
+                        self.assertEqual(delta['Slots'][0]['State'], expected)
+                        self.assertEqual(delta['Delays']['CoreToSession']['Count'], 4)
+                        self.assertNotIn('MaxUs', delta['Delays']['CoreToSession'])
+                        self.assertNotIn('Over2ms', delta['Delays']['CoreToSession'])
+                        if expected == "Comparable":
+                            self.assertEqual(delta['Slots'][0]['Deltas']['Stats']['RenderRephases'], 1)
                 subprocess.run([str(output/'xone-background.exe'), '--stop'], check=True, timeout=10)
                 server.communicate(timeout=5)
                 self.assertEqual(server.returncode, 0)

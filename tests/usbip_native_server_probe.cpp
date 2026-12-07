@@ -22,7 +22,13 @@ int main(int argc,char **argv){
             std::stop_callback signal_stop(stop,[&]{stopping.signal();});
             const HANDLE events[]={stopping.get(),wake.event()};
             while(WaitForMultipleObjects(2,events,FALSE,INFINITE)==WAIT_OBJECT_0+1){
-                try{for(const auto &tx:server.poll())server.complete(tx.wcid,tx.token,next_status.exchange(0));}
+                try{
+                    for(const auto &tx:server.poll()){
+                        const auto result=xone::RawGipOutput::Time::clock::now();
+                        server.complete_at(tx.wcid,tx.token,next_status.exchange(0),{result,
+                            tx.audio?result:xone::RawGipOutput::Time{}});
+                    }
+                }
                 catch(const std::exception &e){std::cerr<<e.what()<<'\n';return;}
             }
         });

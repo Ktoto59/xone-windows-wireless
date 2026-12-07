@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 [CmdletBinding()]
-param([ValidatePattern('^\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?$')][string]$Version='0.1.0-rc.8',
+param([ValidatePattern('^\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?$')][string]$Version='0.1.0-rc.8.3-preview.1',
       [string]$LauncherDir='',[switch]$EnableDiagnostics)
 $ErrorActionPreference='Stop'
 $taskRoot=Split-Path -Parent $PSScriptRoot
@@ -14,9 +14,9 @@ $taskCapabilitiesPath=Join-Path $LauncherDir 'runtime-capabilities.json'
 if(-not $EnableDiagnostics){
     if(-not (Test-Path -LiteralPath $taskCapabilitiesPath -PathType Leaf)){throw 'Build the runtime with Build-Appliance.cmd --release before packaging.'}
     $taskCapabilities=Get-Content -LiteralPath $taskCapabilitiesPath -Raw | ConvertFrom-Json
-    if($taskCapabilities.DefaultAudioProfile -ne 'P6' -or $taskCapabilities.PacketTrace -ne $false -or
+    if($taskCapabilities.DefaultAudioProfile -ne 'P3' -or $taskCapabilities.PacketTrace -ne $false -or
        $taskCapabilities.AudioTrace -ne $false -or $taskCapabilities.DiagnosticJournal -ne $false){
-        throw 'Production packaging requires a P6 release build with journals and traces disabled.'
+        throw 'Production packaging requires a P3 release build with journals and traces disabled.'
     }
 }
 $taskDist=Join-Path $taskRoot 'dist'
@@ -53,6 +53,10 @@ $taskRuntimeFiles=@('LICENSE','third_party/json/LICENSE.MIT','third_party/vigem/
     'scripts/Set-AutomaticBridge.ps1','scripts/Run-MaintainedBridge.ps1','scripts/Get-ControllerStatus.ps1','docs/RUNTIME-IO.md')
 if($Version -eq '0.1.0-rc.8.2-preview.1'){
     $taskRuntimeFiles+=@('docs/releases/RELEASE-rc.8.2-preview.1.md','docs/AUDIO-STARVATION-OPTIMIZATION.md')
+}
+if($Version -eq '0.1.0-rc.8.3-preview.1'){
+    $taskRuntimeFiles+=@('docs/releases/RELEASE-rc.8.3-preview.1.md','docs/AUDIO-SESSION-MMCSS-OPTIMIZATION.md',
+        'scripts/Get-AudioSchedulingStatus.ps1','scripts/Set-AudioSchedulingProfile.ps1')
 }
 $taskSourceExtra=@('README.md','.gitignore','.gitattributes','.mailmap','CHANGELOG.md',
     '.github/workflows/public-content.yml')

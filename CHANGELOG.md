@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.0-rc.8.3-preview.1
+
+- Default to P3 and report the observed MMCSS registration for Session/main,
+  both Receivers, Media TX and Native USB. P6 remains selectable at runtime.
+- Publish aggregate handoff delays, render deadline holds and RX clock waits
+  in RAM. Capture and compare shareable JSON with Get-AudioSchedulingStatus.ps1.
+- Arm the Native USB timer only for deadlines that the next Core tick can service.
+- Hardware validation is pending.
+
 ## 0.1.0-rc.8.2-preview.1
 
 - Queue four reusable WinUSB reads on each receiver endpoint and rearm before

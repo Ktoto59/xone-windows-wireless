@@ -24,6 +24,33 @@ int main(){try{
         require(completed.size()==1 && completed[0].status==0 && completed[0].token==1);
     }
     {
+        SessionWake wake;
+        WinEvent stop(true),allow_completion(true);
+        RadioTxQueue queue([&](std::span<const uint8_t>,std::stop_token,RadioTxQueue::Clock::time_point){
+            return WaitForSingleObject(allow_completion.get(),2000)==WAIT_OBJECT_0?0:-110;
+        },&wake);
+        // Model simultaneous RX/outbound publication and a real TX result on
+        // their shared auto-reset event. A coalesced signal must leave no work.
+        std::atomic_uint pending=0;
+        auto produce=[&](unsigned bit){pending.fetch_or(bit);wake.notify();};
+        std::jthread rx([&]{produce(1);}),outbound([&]{produce(2);});
+        require(queue.push(work(1,true)));
+        allow_completion.signal();
+        rx.join();outbound.join();
+        unsigned seen=0;size_t results=0;
+        const HANDLE handles[]={stop.get(),wake.event()};
+        while(seen!=3 || !results){
+            require(WaitForMultipleObjects(2,handles,FALSE,1000)==WAIT_OBJECT_0+1);
+            seen|=pending.exchange(0);results+=queue.poll().size();
+        }
+        // A producer can finish signaling just after that work was consumed.
+        queue.stop();
+        require(results==1 && queue.poll().empty());
+        WaitForSingleObject(wake.event(),0);
+        require(WaitForSingleObject(wake.event(),0)==WAIT_TIMEOUT);
+        stop.signal();require(WaitForMultipleObjects(2,handles,FALSE,1000)==WAIT_OBJECT_0);
+    }
+    {
         std::mutex mutex;std::condition_variable changed;bool entered=false,release=false;std::vector<int> sent;
         RadioTxQueue queue([&](std::span<const uint8_t> data,std::stop_token,RadioTxQueue::Clock::time_point deadline){
             require((data[0]==2)==(deadline!=RadioTxQueue::Clock::time_point::max()));

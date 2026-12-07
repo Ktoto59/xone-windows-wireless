@@ -50,7 +50,20 @@ void scope_case(MmcssRole role,bool enabled,unsigned endpoint=0){
     check(Report::events.front().phase==(enabled?"register":"disabled"));
     if(enabled){check(Fake::requested==AVRT_PRIORITY_NORMAL);check(Report::events.back().phase=="revert");}
 }
-int main(){
+void check_inherited_profile(const std::wstring &profile){
+    wchar_t executable[32768]{};
+    check(GetModuleFileNameW(nullptr,executable,32768)!=0);
+    auto command=L"\""+std::wstring(executable)+L"\" "+profile;
+    STARTUPINFOW startup{};startup.cb=sizeof(startup);PROCESS_INFORMATION child{};
+    check(CreateProcessW(executable,command.data(),nullptr,nullptr,FALSE,0,nullptr,nullptr,&startup,&child)!=FALSE);
+    CloseHandle(child.hThread);
+    const auto waited=WaitForSingleObject(child.hProcess,3000);
+    DWORD code=1;const auto ok=GetExitCodeProcess(child.hProcess,&code);
+    CloseHandle(child.hProcess);
+    check(waited==WAIT_OBJECT_0 && ok && code==0);
+}
+int main(int argc,char **argv){
+    if(argc==2)return experimental_audio_profile().id()==std::string(argv[1])?0:1;
     SavedEnvironment profile(L"XONE_AUDIO_PROFILE"),common(L"XONE_MMCSS_MODE"),rx(L"XONE_MMCSS_RX_MODE");
     const std::array<std::array<bool,3>,7> matrix={{{false,false,false},{true,true,false},{false,false,true},{true,true,true},{true,false,false},{false,true,false},{false,true,true}}};
     constexpr std::array<MmcssRole,3> roles={MmcssRole::session,MmcssRole::media_tx,MmcssRole::receiver};
@@ -77,11 +90,15 @@ int main(){
     }
     SetEnvironmentVariableW(L"XONE_AUDIO_PROFILE",std::wstring(80,L'P').c_str());
     check(experimental_audio_profile().profile==-2);
-#ifdef XONE_DEFAULT_AUDIO_PROFILE_P6
+#ifdef XONE_DEFAULT_AUDIO_PROFILE_P3
     SetEnvironmentVariableW(L"XONE_AUDIO_PROFILE",nullptr);
     SetEnvironmentVariableW(L"XONE_MMCSS_MODE",L"session-high");
     SetEnvironmentVariableW(L"XONE_MMCSS_RX_MODE",L"off");
-    check(experimental_audio_profile().profile==6);
+    check(experimental_audio_profile().profile==3);
+    check(!has_explicit_audio_profile());
+    scope_case(MmcssRole::session,true);
+    SetEnvironmentVariableW(L"XONE_AUDIO_PROFILE",L"P6");
+    check(has_explicit_audio_profile() && experimental_audio_profile().profile==6);
     scope_case(MmcssRole::session,false);
     scope_case(MmcssRole::media_tx,true);
     scope_case(MmcssRole::receiver,true,0x84);
@@ -103,14 +120,34 @@ int main(){
     SetEnvironmentVariableW(L"XONE_MMCSS_RX_MODE",std::wstring(80,L'x').c_str());
     check(experimental_mmcss_mode()==MmcssMode::invalid && experimental_receiver_mmcss_mode()==MmcssMode::invalid);
 #endif
+    SetEnvironmentVariableW(L"XONE_AUDIO_PROFILE",nullptr);
+    inherit_configured_audio_profile(Json{{"AudioProfile","P6"}});
+    check_inherited_profile(L"P6");
+    SetEnvironmentVariableW(L"XONE_AUDIO_PROFILE",L"P3");
+    inherit_configured_audio_profile(Json{{"AudioProfile","P6"}});
+    check_inherited_profile(L"P3");
     // Failure rollback and worker restart use the selected per-role mode.
     SetEnvironmentVariableW(L"XONE_AUDIO_PROFILE",L"P3");
     for(const auto role:roles){
-        Fake::reset();Fake::fail_join=true;{Scope scope(role);}check(Fake::joins==1 && Fake::priorities==0 && Fake::leaves==0);
-        Fake::reset();Fake::fail_priority=true;{Scope scope(role);check(Fake::leaves==1);}check(Fake::leaves==1);
-        Fake::reset();Fake::fail_priority=Fake::fail_leave=true;{Scope scope(role);check(Fake::leaves==1);Fake::fail_leave=false;}check(Fake::leaves==2);
+        Fake::reset();Fake::fail_join=true;
+        {Scope scope(role);const auto s=scope.registration();check(!s.registered && !s.active && s.registration_error==123 && !s.matches(MmcssMode::normal));}
+        check(Fake::joins==1 && Fake::priorities==0 && Fake::leaves==0);
+        Fake::reset();Fake::fail_priority=true;
+        {Scope scope(role);const auto s=scope.registration();check(Fake::leaves==1 && s.registered && !s.priority_set && !s.active && s.priority_error==123 && !s.matches(MmcssMode::normal));}
+        check(Fake::leaves==1);
+        Fake::reset();Fake::fail_priority=Fake::fail_leave=true;
+        {Scope scope(role);const auto s=scope.registration();check(Fake::leaves==1 && s.active && s.revert_error==123 && !s.matches(MmcssMode::normal));Fake::fail_leave=false;}
+        check(Fake::leaves==2);
         Fake::reset();try{Scope scope(role);throw 1;}catch(int){}check(Fake::leaves==1);
         for(int restart=0;restart<4;++restart)scope_case(role,true,role==MmcssRole::receiver?0x84:0);
+    }
+    {
+        PublishedMmcss state;
+        check(!state.read().tid && state.read().json(nullptr).is_null());
+        std::jthread worker([&]{Scope scope(MmcssRole::session);state.publish(scope.registration());});
+        worker.join();
+        const auto status=state.read();
+        check(status.tid!=GetCurrentThreadId() && status.matches(MmcssMode::normal) && status.json(nullptr)["PrioritySet"]==true);
     }
     // Startup telemetry carries the matrix once; scopes identify disabled TIDs.
     std::vector<Json> rows;

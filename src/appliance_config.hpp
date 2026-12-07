@@ -7,6 +7,13 @@
 #include <stdexcept>
 namespace xone {
 using Json=nlohmann::json;
+inline std::wstring configured_audio_profile(const Json &config){
+    const auto profile=config.value("AudioProfile",std::string{});
+    if(profile.empty())return {};
+    if(profile.size()!=2 || profile[0]!='P' || profile[1]<'0' || profile[1]>'6')
+        throw std::runtime_error("AudioProfile must be P0 through P6");
+    return {profile.begin(),profile.end()};
+}
 struct ApplianceDevice {std::string name,profile,mac="000000000000";uint16_t pid,port;bool audio;};
 inline std::array<ApplianceDevice,3> appliance_devices(const Json &config){
     std::array<ApplianceDevice,3> out{{{"new","headset-0b32-usb.json","000000000000",0x0b32,33240,true},{"old","headset-0b17-usb.json","000000000000",0x0b17,33242,true},{"controller","controller-0b12-usb.json","000000000000",0x0b12,33244,false}}};

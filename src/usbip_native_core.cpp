@@ -114,14 +114,69 @@ void Core::report_media_drops(Clock::time_point now){
         reported_render_expired_=stats_.render_expired;render_reported_at_=now;++stats_.render_expiry_reports;
     }
 }
-void Core::clear_audio(){
+Json Core::RenderTxBlock::json()const{
+    return {{"Episodes",delay.count},{"MaxUs",delay.max_us},{"TotalUs",total_us},
+        {"Over8ms",delay.over[3]},{"Over16ms",delay.over[4]},{"Over32ms",delay.over[5]},
+        {"Completed",completed},{"Expired",expired},{"Cancelled",cancelled},{"Failed",failed},
+        {"Reset",reset},{"Reimported",reimported},{"Detached",detached},{"Teardown",teardown}};
+}
+Json Core::RenderClockBlock::json()const{
+    return {{"Episodes",delay.count},{"MaxUs",delay.max_us},{"OverPeriod",over_period},
+        {"RephasesOnResume",rephases_on_resume}};
+}
+void Core::observe_tx_block(Pending &p,Clock::time_point now){
+    // Only track a hold when there is further render work behind the token.
+    if(render_wait_.size()>1 || pcm_.size()>=8){
+        if(p.render_block_deadline==Clock::time_point{})
+            p.render_block_deadline=std::max(now,render_deadline_);
+    }else end_tx_block(p,now,TxEnd::cancelled);
+}
+void Core::end_tx_block(Pending &p,Clock::time_point now,TxEnd end){
+    // Retire one continuous hold at a time, and only after its deadline.
+    const auto deadline=std::exchange(p.render_block_deadline,Clock::time_point{});
+    if(deadline==Clock::time_point{} || now<=deadline)return;
+    auto &block=stats_.render_tx_block;
+    block.delay.observe(deadline,now);
+    block.total_us+=std::chrono::ceil<std::chrono::microseconds>(now-deadline).count();
+    switch(end){
+        case TxEnd::completed:++block.completed;break;
+        case TxEnd::expired:++block.expired;break;
+        case TxEnd::cancelled:++block.cancelled;break;
+        case TxEnd::failed:++block.failed;break;
+        case TxEnd::reset:++block.reset;break;
+        case TxEnd::reimported:++block.reimported;break;
+        case TxEnd::detached:++block.detached;break;
+        case TxEnd::teardown:++block.teardown;break;
+    }
+}
+void Core::end_tx_block(Clock::time_point now,TxEnd end){
+    if(!render_wait_.empty()){
+        const auto p=pending_.find(render_wait_.front());
+        if(p!=pending_.end())end_tx_block(p->second,now,end);
+    }
+}
+void Core::begin_clock_block(Clock::time_point now){
+    if(render_clock_block_start_!=Clock::time_point{})return;
+    render_clock_block_start_=now;render_clock_block_period_=render_period();
+}
+bool Core::end_clock_block(Clock::time_point now){
+    const auto start=std::exchange(render_clock_block_start_,Clock::time_point{});
+    if(start==Clock::time_point{})return false;
+    auto &block=stats_.render_clock_block;
+    block.delay.observe(start,now);
+    if(now-start>render_clock_block_period_)++block.over_period;
+    return true;
+}
+void Core::clear_audio(Clock::time_point now){
+    end_clock_block(now);
     headset_render_timing_.clear();
-    if(trace_.enabled()){const auto now=Clock::now();for(const auto &frame:pcm_)trace_range(AudioEvent::drop,AudioReason::cleanup,now,frame.owner.value_or(0),0,frame.trace_id,1,frame.expires-connector_.render_age,frame.expires);
+    if(trace_.enabled()){for(const auto &frame:pcm_)trace_range(AudioEvent::drop,AudioReason::cleanup,now,frame.owner.value_or(0),0,frame.trace_id,1,frame.expires-connector_.render_age,frame.expires);
         trace_order_.begin(trace_next_frame_);}
     stats_.pcm_discarded+=pcm_.size();stats_.pcm_pending-=pcm_.size();pcm_.clear();capture_.clear();capture_times_.clear();stats_.layout=false;credits_=0;capture_deadline_={};render_deadline_={};radio_last_={};render_last_enqueued_={};stats_.pcm_last_enqueued=stats_.pcm_received;render_timing_.clear();bad_audio_streak_=0;}
-void Core::reset(){
+void Core::reset(Clock::time_point now){
+    end_tx_block(now,TxEnd::reset);
     while(!pending_.empty())fail(pending_.begin()->first,-19);
-    tokens_.clear();irq_.clear();irq_wait_.clear();capture_wait_.clear();render_wait_.clear();outbound_.clear();clear_audio();
+    tokens_.clear();irq_.clear();irq_wait_.clear();capture_wait_.clear();render_wait_.clear();outbound_.clear();clear_audio(now);
     stats_.wcid=0;++stats_.generation;capture_sequence_=render_sequence_=1;
     last_audio_resync_.reset();
     announce_.clear();imported_once_=false;
@@ -129,7 +184,7 @@ void Core::reset(){
     stats_.recovery_required=false;
 }
 void Core::imported(){
-    detached();
+    detach(Clock::now(),TxEnd::reimported);
     // Only the immutable identity announcement belongs in a new USB session.
     // Never replay previous acknowledgements, power or audio commands.
     if(imported_once_){irq_.clear();if(!announce_.empty()){irq_.push_back(announce_);++stats_.announce_replays;}}
@@ -139,7 +194,12 @@ void Core::imported(){
     if(trace_.enabled())trace_range(AudioEvent::lifecycle,AudioReason::import,Clock::now(),0,0,0,0);
     diagnostic("usb_session_initialized",{{"wcid",stats_.wcid},{"imports",stats_.usb_imports},{"announce_replays",stats_.announce_replays}});
 }
-void Core::detached(){if(trace_.enabled())trace_range(AudioEvent::lifecycle,AudioReason::detach,Clock::now(),0,0,0,0);while(!pending_.empty())cancel(pending_.begin()->first);tokens_.clear();irq_wait_.clear();capture_wait_.clear();render_wait_.clear();outbound_.clear();replies_.clear();control_.reset();clear_audio();}
+void Core::detach(Clock::time_point now,TxEnd end){
+    end_tx_block(now,end);
+    if(trace_.enabled())trace_range(AudioEvent::lifecycle,AudioReason::detach,now,0,0,0,0);
+    while(!pending_.empty())cancel(pending_.begin()->first);
+    tokens_.clear();irq_wait_.clear();capture_wait_.clear();render_wait_.clear();outbound_.clear();replies_.clear();control_.reset();clear_audio(now);
+}
 bool Core::cancel(uint32_t seq,bool unlink){
     const auto it=pending_.find(seq);if(it==pending_.end())return false;
     it->second.cancellation.request_stop();
@@ -198,24 +258,28 @@ void Core::bad_audio(Clock::time_point now){
     // Sustained bad layout requests USB/audio reinitialization only, at most
     // once per ten seconds. Preserve this cooldown across recover_usb/reset.
     if(last_audio_resync_ && now-*last_audio_resync_<std::chrono::seconds(10))return;
-    ++stats_.audio_resyncs;trace_range(AudioEvent::lifecycle,AudioReason::resync,now,0,0,0,0);recover_usb("malformed-audio");last_audio_resync_=now;
+    ++stats_.audio_resyncs;trace_range(AudioEvent::lifecycle,AudioReason::resync,now,0,0,0,0);recover_usb("malformed-audio",now);last_audio_resync_=now;
 }
-void Core::recover_usb(const char *reason){
+void Core::recover_usb(const char *reason,Clock::time_point now){
     if(trace_.enabled())trace_range(AudioEvent::lifecycle,AudioReason::recovery,Clock::now(),0,0,0,0);
     const auto wcid=stats_.wcid;auto announce=announce_;const auto was_imported=imported_once_;
-    reset();announce_=std::move(announce);imported_once_=was_imported;stats_.wcid=wcid;stats_.recovery_required=wcid!=0;
+    reset(now);announce_=std::move(announce);imported_once_=was_imported;stats_.wcid=wcid;stats_.recovery_required=wcid!=0;
     diagnostic(std::string_view(reason).starts_with("control")?"usb_recovery_required":"audio_recovery_required",{{"wcid",wcid},{"generation",stats_.generation},{"reason",reason}},true);
 }
 uint32_t Core::transmit(uint32_t seq,Bytes data,bool audio,Clock::time_point now){
     do{if(++next_token_==0)++next_token_;}while(tokens_.contains(next_token_));
     auto &p=pending_.at(seq);p.token=next_token_;p.deadline=now+std::chrono::seconds(5);tokens_[next_token_]=seq;
     p.cancellation=std::stop_source{};
-    outbound_.push_back({stats_.wcid,next_token_,std::move(data),audio,audio?p.media_deadline:Clock::time_point::max(),p.cancellation.get_token()});return next_token_;
+    outbound_.push_back({stats_.wcid,next_token_,std::move(data),audio,audio?p.media_deadline:Clock::time_point::max(),p.cancellation.get_token()});
+    if(audio)outbound_.back().core_enqueued=Clock::now();
+    return next_token_;
 }
 void Core::submit(Request r,Clock::time_point now){
     if(diagnostic_verbose)diagnostic("urb_submit",{{"seq",r.seq},{"ep",r.ep},{"direction",r.direction},{"length",r.length},{"pending",pending_.size()}});
     if(!control_)throw Error("URB before USB import");if(pending_.contains(r.seq))throw Error("Duplicate active URB sequence");
-    if(r.command==2){const bool cancelled=cancel(r.unlink_target,true);replies_.push_back(unlinked(r.seq,cancelled));pump(now);return;}
+    if(r.command==2){
+        if(const auto p=pending_.find(r.unlink_target);p!=pending_.end())end_tx_block(p->second,now,TxEnd::cancelled);
+        const bool cancelled=cancel(r.unlink_target,true);replies_.push_back(unlinked(r.seq,cancelled));pump(now);return;}
     auto reject=[&](int32_t status){trace_rejected(r,status,now);replies_.push_back(completion(r,failed(r,status)));};
     if(!r.ep){
         try{
@@ -225,8 +289,8 @@ void Core::submit(Request r,Clock::time_point now){
                 if(++count==1)diagnostic("usb_initialization_control",{{"wcid",stats_.wcid},{"import",stats_.usb_imports},{"request",r.setup[1]},{"value",r.setup[2]|(unsigned(r.setup[3])<<8)},{"index",r.setup[4]|(unsigned(r.setup[5])<<8)}});
                 std::vector<uint32_t> disabled;
                 for(const auto &[seq,p]:pending_)if(r.setup[1]==9 || !control_->endpoint(static_cast<uint8_t>(p.request.ep|(p.request.direction?128:0))))disabled.push_back(seq);
-                for(auto seq:disabled)fail(seq,-108);
-                if(r.setup[1]==9 || (r.setup[2]==0 && r.setup[3]==0 && r.setup[4]==1 && r.setup[5]==0))clear_audio();
+                for(auto seq:disabled){end_tx_block(pending_.at(seq),now,TxEnd::reset);fail(seq,-108);}
+                if(r.setup[1]==9 || (r.setup[2]==0 && r.setup[3]==0 && r.setup[4]==1 && r.setup[5]==0))clear_audio(now);
             }
         }catch(const Stall &){reject(-32);}pump(now);return;
     }
@@ -305,8 +369,9 @@ void Core::pump(Clock::time_point now){
         c.actual=static_cast<uint32_t>(c.data.size());stats_.capture_slots+=count;finish(*seq,std::move(c));
     }
     while(auto seq=head(render_wait_)){
-        auto &p=pending_.at(*seq);const auto &r=p.request;if(p.token)break;
-        if(now>=p.media_deadline){expire_render(*seq,now);continue;}
+        auto &p=pending_.at(*seq);const auto &r=p.request;
+        if(p.token){observe_tx_block(p,now);break;}
+        if(now>=p.media_deadline){end_clock_block(now);expire_render(*seq,now);continue;}
         if(!p.staged){
             if(!stats_.layout){fail(*seq,-95);continue;}
             if(pcm_.size()+p.source_count>32){fail(*seq,-12);continue;}
@@ -318,6 +383,7 @@ void Core::pump(Clock::time_point now){
             trace_range(AudioEvent::stage,AudioReason::none,now,*seq,0,p.trace_first,p.source_count,p.media_deadline-connector_.render_age,p.media_deadline);
         }
         if(pcm_.size()<8){
+            end_clock_block(now);
             // These short fragments are accepted into the bounded aggregate.
             // Disown them before USB/IP can reuse this completed sequence ID.
             for(auto &frame:pcm_)if(frame.owner==*seq)frame.owner.reset();
@@ -325,20 +391,25 @@ void Core::pump(Clock::time_point now){
             finish(*seq,std::move(result));continue;
         }
         if(now<render_deadline_)break;
-        if(connector_.independent_clock){if(!render_clock_active(now))break;}
+        if(connector_.independent_clock){if(!render_clock_active(now)){begin_clock_block(now);break;}}
         else {
             if(now-radio_last_>=std::chrono::milliseconds(32))credits_=0;
-            if(!credits_ && !render_clock_active(now))break;
+            if(!credits_ && !render_clock_active(now)){begin_clock_block(now);break;}
             if(credits_)--credits_;else ++stats_.render_predicted;
         }
         // Re-anchor after a stall, rather than replaying missed timer slots in
         // a burst when asynchronous completions arrive at the same timestamp.
         const auto period=render_period();
+        const bool clock_resumed=end_clock_block(now);
         const auto scheduled_at=render_deadline_==Clock::time_point{}?now:render_deadline_;
         if(render_deadline_!=Clock::time_point{} && now>render_deadline_)
             stats_.max_render_lateness_us=std::max(stats_.max_render_lateness_us,static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(now-render_deadline_).count()));
         if(render_deadline_==Clock::time_point{})render_deadline_=now+period;
-        else if(now-render_deadline_>=period){++stats_.render_rephased;render_deadline_=now+period;}
+        else if(now-render_deadline_>=period){
+            ++stats_.render_rephased;
+            if(clock_resumed)++stats_.render_clock_block.rephases_on_resume;
+            render_deadline_=now+period;
+        }
         else render_deadline_+=period;
         Bytes wire{0x60,32,sequence(render_sequence_),0x80,0x8c,0};
         auto media_deadline=p.media_deadline;
@@ -365,6 +436,7 @@ void Core::pump(Clock::time_point now){
         stats_.max_render_pcm_age_us=std::max(stats_.max_render_pcm_age_us,static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(now-(media_deadline-connector_.render_age)).count()));
         pcm_.erase(pcm_.begin(),pcm_.begin()+8);
         transmit(*seq,std::move(wire),true,now);
+        observe_tx_block(p,now);
         if(trace_.enabled()){trace_send->token=p.token;trace_send->time_b=audio_trace_ns(media_deadline);
             trace_send->error=outbound_.back().data[2]; // regenerated wire sequence: provenance only
             trace_send->value_a=audio_trace_ns(now)-audio_trace_ns(media_deadline-connector_.render_age);trace_.emit(*trace_send,trace_context());outbound_.back().trace=trace_context();}
@@ -372,11 +444,12 @@ void Core::pump(Clock::time_point now){
         // the request's own deadline for its remaining, possibly fresher PCM.
         outbound_.back().media_deadline=media_deadline;outbound_.back().scheduled_at=scheduled_at;break;
     }
+    if(render_wait_.empty())end_clock_block(now);
 }
 void Core::radio(uint8_t kind,uint8_t wcid,std::span<const uint8_t> data,Clock::time_point now,std::optional<Clock::time_point> arrived){
-    if(kind==1){if(!wcid || wcid>16 || data.size()!=6)throw Error("Invalid association");reset();stats_.wcid=wcid;trace_range(AudioEvent::lifecycle,AudioReason::associate,now,0,0,0,0);return;}
+    if(kind==1){if(!wcid || wcid>16 || data.size()!=6)throw Error("Invalid association");reset(now);stats_.wcid=wcid;trace_range(AudioEvent::lifecycle,AudioReason::associate,now,0,0,0,0);return;}
     if(!wcid || wcid!=stats_.wcid)return;
-    if(kind==3){trace_range(AudioEvent::lifecycle,AudioReason::disconnect,now,0,0,0,0);reset();return;}
+    if(kind==3){trace_range(AudioEvent::lifecycle,AudioReason::disconnect,now,0,0,0,0);reset(now);return;}
     if(kind==2){
         const auto decoded=packets(data);
         for(const auto &p:decoded)if(p.decoded.command==2 && p.decoded.options==32 && p.decoded.payload.size()>=28 && p.wire.size()<=64){
@@ -420,6 +493,7 @@ void Core::complete(uint8_t wcid,uint32_t token,int32_t status,Clock::time_point
     if((status && status!=-18) || diagnostic_verbose)diagnostic("radio_tx_complete",{{"wcid",wcid},{"token",token},{"status",status}},status!=0);
     if(wcid!=stats_.wcid)return;const auto t=tokens_.find(token);if(t==tokens_.end())return;
     const auto seq=t->second;tokens_.erase(t);auto it=pending_.find(seq);if(it==pending_.end())return;auto &p=it->second;p.token=0;
+    end_tx_block(p,now,status==-18 || status==-110?TxEnd::expired:status==-125?TxEnd::cancelled:status?TxEnd::failed:TxEnd::completed);
     if(trace_.enabled() && p.kind==Kind::render){AudioTraceEvent e;e.at_ns=audio_trace_ns(now);e.kind=static_cast<uint64_t>(AudioEvent::complete);e.urb=seq;e.token=token;
         e.status=status;e.count=p.in_flight;e.frames=p.trace_flight;e.depth=render_wait_.size();e.time_a=audio_trace_ns(p.media_deadline-connector_.render_age);e.time_b=audio_trace_ns(p.media_deadline);
         e.reason=static_cast<uint64_t>(status==-18?AudioReason::unsent:status?AudioReason::uncertain:AudioReason::none);trace_.emit(e,trace_context());}
@@ -436,7 +510,7 @@ void Core::complete(uint8_t wcid,uint32_t token,int32_t status,Clock::time_point
         if(now>=p.media_deadline)expire_render(seq,now);
         pump(now);return;
     }
-    if(status){const bool control=p.kind==Kind::irq_out;if(p.kind==Kind::render)++stats_.render_tx_failed;fail(seq,status);recover_usb(control?"control-tx-failed":"audio-tx-failed");pump(now);return;}
+    if(status){const bool control=p.kind==Kind::irq_out;if(p.kind==Kind::render)++stats_.render_tx_failed;fail(seq,status);recover_usb(control?"control-tx-failed":"audio-tx-failed",now);pump(now);return;}
     if(p.kind==Kind::render && now>=p.media_deadline)++stats_.render_success_after_deadline;
     if(p.kind==Kind::render){stats_.pcm_completed+=p.in_flight;stats_.pcm_pending-=p.in_flight;p.in_flight=0;for(size_t i=0;i<p.sent_frames.size();++i)p.sent_frames[i]+=p.sending_frames[i];p.sending_frames.fill(0);p.sending_slots=0;++stats_.audio_tx;p.deadline=now+std::chrono::seconds(5);}
     else {stats_.tx+=packets(p.request.data).size();Completion c;c.actual=static_cast<uint32_t>(p.request.length);finish(seq,c);}
@@ -445,14 +519,22 @@ void Core::complete(uint8_t wcid,uint32_t token,int32_t status,Clock::time_point
 void Core::tick(Clock::time_point now){
     std::vector<uint32_t> expired;for(const auto &[seq,p]:pending_)if((p.kind==Kind::irq_out || (p.kind==Kind::render && p.token)) && now>=p.deadline)expired.push_back(seq);
     bool control_timeout=false;
-    for(auto seq:expired){control_timeout|=pending_.at(seq).kind==Kind::irq_out;fail(seq,-19);}
+    for(auto seq:expired){
+        auto &p=pending_.at(seq);control_timeout|=p.kind==Kind::irq_out;
+        end_tx_block(p,now,TxEnd::expired);fail(seq,-19);
+    }
     // Only an actual outbound request with an expired completion deadline is
     // evidence of failure. Idle interrupt IN/audio silence have no deadline.
-    if(!expired.empty())recover_usb(control_timeout?"control-tx-timeout":"audio-tx-timeout");pump(now);
+    if(!expired.empty())recover_usb(control_timeout?"control-tx-timeout":"audio-tx-timeout",now);pump(now);
 }
 std::optional<Core::Clock::time_point> Core::wake_at(Clock::time_point now)const{
     std::optional<Clock::time_point> result;
-    for(const auto &[seq,p]:pending_){(void)seq;if(p.kind==Kind::irq_out || p.kind==Kind::render)if(!result || p.deadline<*result)result=p.deadline;}
+    // Match tick(): a queued render without a token has no TX timeout.
+    // Only the head below can act on its media deadline.
+    for(const auto &[seq,p]:pending_){
+        (void)seq;
+        if((p.kind==Kind::irq_out || (p.kind==Kind::render && p.token)) && (!result || p.deadline<*result))result=p.deadline;
+    }
     auto need=[&](Clock::time_point at){if(!result || at<*result)result=at;};
     if(!capture_wait_.empty() && pending_.contains(capture_wait_.front())){const auto &r=pending_.at(capture_wait_.front()).request;if(capture_.size()>=r.iso.size() || clock_active(now))need(capture_deadline_);}
     if(!render_wait_.empty() && pending_.contains(render_wait_.front())){const auto &p=pending_.at(render_wait_.front());if(!p.token){
