@@ -40,7 +40,8 @@ class NativeTransportTests(unittest.TestCase):
         with socket.socket() as reserve:
             reserve.bind(('127.0.0.1', 0))
             self.port = reserve.getsockname()[1]
-        command = [str(ROOT/'outputs/usbip-native-server-probe.exe'), str(self.port), pid]
+        command = [str(os.environ.get('XONE_TEST_USBIP_PROBE', ROOT/'outputs/usbip-native-server-probe.exe')),
+                   str(self.port), pid]
         if status is not None:
             command.append(str(status))
         self.process = subprocess.Popen(command, stdin=subprocess.PIPE,
@@ -152,7 +153,7 @@ class NativeTransportTests(unittest.TestCase):
         while time.monotonic() < deadline:
             try:
                 state = json.loads(status.read_text(encoding='utf-8'))
-                if state['UsbInitialization']['InterruptDelivered'] == 1:
+                if state.get('AudioTelemetryEnabled') is False or state['UsbInitialization']['InterruptDelivered'] == 1:
                     break
             except (OSError, ValueError):
                 pass
@@ -162,10 +163,15 @@ class NativeTransportTests(unittest.TestCase):
         self.assertFalse(state['MmcssRequested'])
         self.assertFalse(state['Mmcss'])
         self.assertEqual(state['MmcssError'], 0)
-        self.assertEqual(state['UsbInitialization']['Configurations'], 1)
-        self.assertEqual(state['UsbInitialization']['InterruptIn'], 1)
-        self.assertGreater(state['WorkerIterations'], 0)
-        self.assertGreaterEqual(state['WorkerCpu100ns'], 0)
+        if state['AudioTelemetryEnabled']:
+            self.assertEqual(state['UsbInitialization']['Configurations'], 1)
+            self.assertEqual(state['UsbInitialization']['InterruptIn'], 1)
+            self.assertGreater(state['WorkerIterations'], 0)
+            self.assertGreaterEqual(state['WorkerCpu100ns'], 0)
+        else:
+            for field in ('UsbInitialization', 'WorkerIterations', 'WorkerCpu100ns', 'MaxMailboxDelayUs'):
+                self.assertNotIn(field, state)
+            self.assertTrue(state['AudioWorker']['ThreadId'])
 
     def test_import_and_close_status_bypass_counter_cadence(self):
         directory = tempfile.TemporaryDirectory()
@@ -222,7 +228,10 @@ class NativeTransportTests(unittest.TestCase):
             self.fail('Control failure did not request local recovery')
         self.assertTrue(state['RadioAssociated'])
         self.assertGreater(state['SnapshotSequence'], 0)
-        self.assertEqual(state['UsbPending']['ControlOut'], 0)
+        if state['AudioTelemetryEnabled']:
+            self.assertEqual(state['UsbPending']['ControlOut'], 0)
+        else:
+            self.assertNotIn('UsbPending', state)
         owner.close()
         # Wait for the server's TCP close transition, then import the same RF
         # association. Exclusive imports reject clients until EOF is serviced.
@@ -285,16 +294,24 @@ class NativeTransportTests(unittest.TestCase):
         self.assertEqual(exact(restored,320)[:8],bytes.fromhex('0111000300000000'))
         configure(restored);audio()
         self.assertEqual(render(restored,11),(0,1584))
-        telemetry=wait_for(lambda s:s['Ready'] and s['UsbImported'] and s.get('AudioTxPackets')==1)
+        telemetry=wait_for(lambda s:s['Ready'] and s['UsbImported']
+                           and (not s['AudioTelemetryEnabled'] or s.get('AudioTxPackets')==1))
         self.assertTrue(telemetry['AudioWorker']['ThreadId'])
         self.assertEqual(telemetry['RadioPid'], self.process.pid)
-        for stage in ('SessionToCoreMailbox', 'CoreMailboxToDispatch'):
-            self.assertEqual(telemetry['SchedulingDelays'][stage]['Count'], 2)
+        if telemetry['AudioTelemetryEnabled']:
+            for stage in ('SessionToCoreMailbox', 'CoreMailboxToDispatch'):
+                self.assertEqual(telemetry['SchedulingDelays'][stage]['Count'], 2)
+        else:
+            for field in ('SchedulingDelays', 'AudioTxPackets', 'RenderPcmCompletedFrames'):
+                self.assertNotIn(field, telemetry)
         restored.close();self.stop()
         rows=[json.loads(line) for path in Path(directory).glob('anomalies-*.jsonl')
               for line in path.read_text(encoding='utf-8').splitlines()]
-        self.assertTrue(any(r['operation']=='audio_recovery_required' for r in rows))
-        self.assertTrue(any(r['operation']=='radio_tx_complete' and r['fields']['status']==-5 for r in rows))
+        if os.environ.get('XONE_TEST_DISABLE_JOURNAL') == '1':
+            self.assertEqual(rows, [])
+        else:
+            self.assertTrue(any(r['operation']=='audio_recovery_required' for r in rows))
+            self.assertTrue(any(r['operation']=='radio_tx_complete' and r['fields']['status']==-5 for r in rows))
 
 
 if __name__ == '__main__':

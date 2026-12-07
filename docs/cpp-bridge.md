@@ -67,7 +67,7 @@ Use Visual Studio C++ Build Tools and a Windows SDK on Windows x64:
 .\scripts\Test-CppBridge.cmd
 ```
 
-The appliance binaries go to `outputs/appliance-candidate`. Development tests
+The appliance binaries go to `outputs/appliance-release`. Development tests
 use Python, synthetic RF and real loopback TCP; they do not switch physical
 adapter drivers. See [INSTALLER.md](INSTALLER.md) for packaging and
 [INSTALL.md](INSTALL.md) for installation/removal.

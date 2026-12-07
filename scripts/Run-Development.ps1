@@ -30,7 +30,7 @@ if($Backend -eq 'python'){
 }elseif($Slots -ne 8){throw 'The C++ host currently uses eight automatic slots.'}
 $taskRadio=Join-Path $taskRoot $(if($Backend -eq 'cpp'){'outputs/appliance-candidate/xone-probe-cpp.exe'}else{'outputs/xone-probe.exe'})
 $taskHost=Join-Path $taskRoot 'outputs/appliance-candidate/xone-background.exe'
-if($Backend -eq 'cpp' -and -not [IO.File]::Exists($taskHost)){throw 'Build the C++ candidate with Build-Appliance.cmd first.'}
+if($Backend -eq 'cpp' -and -not [IO.File]::Exists($taskHost)){throw 'Build the C++ candidate with Build-Appliance.cmd --development first.'}
 $taskUsbip=Join-Path $env:ProgramW6432 'USBip/usbip.exe'
 foreach($taskRequired in @($taskRadio,$taskUsbip,(Join-Path $taskRoot 'work/firmware/FW_ACC_00U.bin'))){
     if(-not [IO.File]::Exists($taskRequired)){throw ('Missing development prerequisite: '+$taskRequired+'. See docs/DEVELOPMENT.md.')}

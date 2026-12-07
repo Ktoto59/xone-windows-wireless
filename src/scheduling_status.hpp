@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include "diagnostic_log.hpp"
+#include "audio_telemetry.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -27,10 +28,12 @@ struct SchedulingDelay {
     }
 };
 
+#if XONE_ENABLE_AUDIO_TELEMETRY
 inline std::optional<uint64_t> thread_cpu_100ns(HANDLE thread)noexcept{
     FILETIME created{},exited{},kernel{},user{};
     if(!thread || !GetThreadTimes(thread,&created,&exited,&kernel,&user))return std::nullopt;
     return (uint64_t(kernel.dwHighDateTime)<<32 | kernel.dwLowDateTime)+
         (uint64_t(user.dwHighDateTime)<<32 | user.dwLowDateTime);
 }
+#endif
 }

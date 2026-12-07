@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#include "audio_telemetry.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -17,10 +18,9 @@ private:
     struct Entry{T value;uint8_t peer;Clock::time_point arrived;};
     std::deque<Entry> reliable_,media_;
     size_t reliable_limit_,media_limit_,per_peer_;
-    uint64_t dropped_=0;
-    size_t high_water_=0;
+    XONE_AUDIO_TELEMETRY(uint64_t dropped_=0;size_t high_water_=0;)
     void expire(Clock::time_point now){
-        std::erase_if(media_,[&](const auto &e){if(now-e.arrived>std::chrono::milliseconds(32)){++dropped_;return true;}return false;});
+        std::erase_if(media_,[&](const auto &e){if(now-e.arrived>std::chrono::milliseconds(32)){XONE_AUDIO_TELEMETRY(++dropped_;)return true;}return false;});
     }
 public:
     ControlMediaQueue(size_t reliable_limit=4096,size_t media_limit=64,size_t per_peer=4)
@@ -31,12 +31,14 @@ public:
         expire(now);
         if(!media){
             if(reliable_.size()>=reliable_limit_)throw std::overflow_error("Reliable control queue overflow");
-            reliable_.push_back({std::move(value),peer,now});high_water_=std::max(high_water_,reliable_.size());return;
+            reliable_.push_back({std::move(value),peer,now});
+            XONE_AUDIO_TELEMETRY(high_water_=std::max(high_water_,reliable_.size());)
+            return;
         }
         while(static_cast<size_t>(std::count_if(media_.begin(),media_.end(),[&](const auto &e){return e.peer==peer;}))>=per_peer_){
-            media_.erase(std::find_if(media_.begin(),media_.end(),[&](const auto &e){return e.peer==peer;}));++dropped_;
+            media_.erase(std::find_if(media_.begin(),media_.end(),[&](const auto &e){return e.peer==peer;}));XONE_AUDIO_TELEMETRY(++dropped_;)
         }
-        if(media_.size()>=media_limit_){media_.pop_front();++dropped_;}
+        if(media_.size()>=media_limit_){media_.pop_front();XONE_AUDIO_TELEMETRY(++dropped_;)}
         media_.push_back({std::move(value),peer,now});
     }
     template<class Predicate> void discard_media(Predicate predicate){
@@ -62,7 +64,7 @@ public:
     size_t size()const{return reliable_.size()+media_.size();}
     size_t reliable_size()const{return reliable_.size();}
     size_t media_size()const{return media_.size();}
-    size_t reliable_high_water()const{return high_water_;}
-    uint64_t dropped_media()const{return dropped_;}
+    XONE_AUDIO_TELEMETRY(size_t reliable_high_water()const{return high_water_;})
+    XONE_AUDIO_TELEMETRY(uint64_t dropped_media()const{return dropped_;})
 };
 }

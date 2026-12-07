@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.0-rc.8.3
+
+- Promotes the event-driven audio path, pooled WinUSB reads with depth four
+  per RX endpoint and MMCSS P3 by default. P6 remains selectable.
+- Public Windows x64 builds compile out extended audio telemetry. The
+  optimized Diagnostic profile retains RAM audio telemetry and snapshots.
+- Setup stops the owning runtime before replacing files and preserves pairing,
+  configuration, adapter mode and the original driver recovery backup.
+
 ## 0.1.0-rc.8.3-preview.1
 
 - Default to P3 and report the observed MMCSS registration for Session/main,

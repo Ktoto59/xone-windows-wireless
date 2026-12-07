@@ -10,19 +10,19 @@ call "%XONE_MMCSS_VS%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 >nul
 if errorlevel 1 exit /b 1
 if not exist build mkdir build
 if not exist work\mmcss-experiment mkdir work\mmcss-experiment
-cl /nologo /std:c++20 /EHsc /O2 /W4 /WX /utf-8 /I src tests\audio_profile_tests.cpp /Fobuild\audio_profile_tests.obj /Fework\mmcss-experiment\audio-profile-tests.exe
+cl /nologo /DXONE_ENABLE_AUDIO_TELEMETRY=1 /std:c++20 /EHsc /O2 /W4 /WX /utf-8 /I src tests\audio_profile_tests.cpp /Fobuild\audio_profile_tests.obj /Fework\mmcss-experiment\audio-profile-tests.exe
 if errorlevel 1 exit /b 1
 work\mmcss-experiment\audio-profile-tests.exe
 if not "%errorlevel%"=="0" exit /b 1
-cl /nologo /std:c++20 /EHsc /O2 /W4 /WX /utf-8 /I src tests\experimental_mmcss_tests.cpp /Fobuild\experimental_mmcss_tests.obj /Fework\mmcss-experiment\mmcss-tests.exe
+cl /nologo /DXONE_ENABLE_AUDIO_TELEMETRY=1 /std:c++20 /EHsc /O2 /W4 /WX /utf-8 /I src tests\experimental_mmcss_tests.cpp /Fobuild\experimental_mmcss_tests.obj /Fework\mmcss-experiment\mmcss-tests.exe
 if errorlevel 1 exit /b 1
 work\mmcss-experiment\mmcss-tests.exe
 if not "%errorlevel%"=="0" exit /b 1
-cl /nologo /std:c++20 /EHsc /O2 /W4 /WX /utf-8 /I src tests\receiver_mmcss_tests.cpp /Fobuild\receiver_mmcss_tests.obj /Fework\mmcss-experiment\receiver-mmcss-tests.exe
+cl /nologo /DXONE_ENABLE_AUDIO_TELEMETRY=1 /std:c++20 /EHsc /O2 /W4 /WX /utf-8 /I src tests\receiver_mmcss_tests.cpp /Fobuild\receiver_mmcss_tests.obj /Fework\mmcss-experiment\receiver-mmcss-tests.exe
 if errorlevel 1 exit /b 1
 work\mmcss-experiment\receiver-mmcss-tests.exe
 if not "%errorlevel%"=="0" exit /b 1
-cl /nologo /std:c++20 /EHsc /O2 /W4 /WX /utf-8 /I src tests\radio_tx_queue_tests.cpp /Fobuild\mmcss_radio_tx_queue_tests.obj /Fework\mmcss-experiment\radio-tx-queue-tests.exe
+cl /nologo /DXONE_ENABLE_AUDIO_TELEMETRY=1 /std:c++20 /EHsc /O2 /W4 /WX /utf-8 /I src tests\radio_tx_queue_tests.cpp /Fobuild\mmcss_radio_tx_queue_tests.obj /Fework\mmcss-experiment\radio-tx-queue-tests.exe
 if errorlevel 1 exit /b 1
 work\mmcss-experiment\radio-tx-queue-tests.exe
 exit /b %errorlevel%

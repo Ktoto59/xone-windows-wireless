@@ -55,30 +55,42 @@ or detach unrelated USB devices. Installer choices use Inno Setup's
 
 ## Build
 
-Use Windows x64, Visual Studio C++ Build Tools, a Windows SDK and Inno Setup:
+From a clean checkout of the RC.8.3 release commit, use Windows x64, Visual
+Studio C++ Build Tools, a Windows SDK and Inno Setup.
 
 ```powershell
-.\scripts\Build-Installer.ps1 -IsccPath 'C:\path\to\ISCC.exe'
+$Iscc = 'C:\path\to\ISCC.exe'
+.\scripts\Build-Installer.ps1 -IsccPath $Iscc
+.\scripts\Build-Installer.ps1 -IsccPath $Iscc -EnableDiagnostics
 ```
 
-The default builder uses `Build-Appliance.cmd --release outputs\appliance-release`
-with P3 for RC.8.3 Preview. The release runtime disables lifecycle and anomaly journals, health
-files, AudioTrace and verbose packet tracing at compile time. Live status and
-operational counters use shared memory. Maintenance results and recovery
-backups remain local.
-`-EnableDiagnostics` selects a development build, with explicit profile and
-trace settings. `Build-Appliance.cmd --no-diagnostics` disables journals as well.
-The appliance builder also builds the binding helper into that same directory.
-All three runtime EXEs and Setup embed the shared [application icon](../assets/branding/README.md).
-`-SkipBuild -LauncherDir <directory>` packages
-explicit, already tested binaries. Use a fresh version/staging directory; the
-builder refuses to overwrite an existing package stage.
+These commands build and run the short appliance tests before packaging. Use
+`-SkipBuild` to package the last successful build of that profile from
+the same checkout. `-LauncherDir` selects an explicit binary directory.
+The packager checks the version, commit, P3 defaults and build profile in the
+runtime capabilities file and in each EXE.
+Build in a fresh checkout or move the staging directories aside before
+repackaging.
 
-Artifacts in `dist/` are Setup EXE, minimal runtime ZIP and corresponding source
-ZIP. Run the packager from a clean Git checkout of the release commit. The
-runtime uses an explicit allowlist. Each ZIP contains a manifest with the commit
-and SHA-256 for its files. Distribute the corresponding source ZIP with the GPL
-runtime. The public packages exclude Microsoft driver and firmware binaries.
+| Profile | Native build mode | Object directory | Binary directory | Packages |
+| --- | --- | --- | --- | --- |
+| Release | `scripts\Build-Appliance.cmd --release` | `build/appliance-release` | `outputs/appliance-release` | `dist/` |
+| Diagnostic | `scripts\Build-Appliance.cmd --diagnostics` | `build/appliance-diagnostic` | `outputs/appliance-diagnostic` | `dist/diagnostic/` |
+
+Both profiles use MSVC `/O2`, P3, four reads per endpoint and RAW_IO off.
+Compile-time `XONE_ENABLE_AUDIO_TELEMETRY` defaults to `0`. The Diagnostic
+command sets it to `1` for the extra counters, timestamps and snapshots.
+Both profiles have packet tracing, AudioTrace and runtime disk journals
+disabled. Core device status, MMCSS registration, error and recovery state,
+and host coordination use the same RAM IPC. Audio scheduling and the
+transport configuration are the same in both builds.
+
+The public files are the Setup EXE, runtime ZIP, source ZIP and SHA-256 list.
+The local Diagnostic directory contains its own Setup EXE, runtime ZIP and
+SHA-256 list. The runtime package uses an explicit allowlist. Each ZIP lists
+its contents and their SHA-256 hashes in a manifest tied to the source
+commit. The public source archive includes both build profiles. From its extracted\nroot, run either native build command in the table to rebuild the binaries. Both runtime
+packages exclude private configuration, vendor firmware and Microsoft drivers.
 
 ## Validation boundaries
 

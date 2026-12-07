@@ -7,7 +7,6 @@ param(
 $ErrorActionPreference = 'Stop'
 $hostBinary = Join-Path $RuntimeRoot 'outputs\xone-background.exe'
 if (!(Test-Path -LiteralPath $hostBinary)) { throw "Runtime host missing: $hostBinary" }
-New-Item -ItemType Directory -Force -Path $EvidenceDirectory | Out-Null
 $counters = @('AudioRxPackets','AudioTxPackets','RenderExpiredRequests','RenderDroppedFrames',
     'RenderRephases','RenderPredictedPackets','RenderExpiredBeforeTx','RenderTxExpired','RenderTxFailed',
     'RenderPcmExpiredFrames','RenderSuccessAfterDeadline','TimerWakes','TimerLate1ms','TimerLate8ms',
@@ -22,6 +21,11 @@ for ($sample = 1; $sample -le $Samples; $sample++) {
     $text = & $hostBinary --status | Out-String
     $current = $text | ConvertFrom-Json
     if (!$current.Slots) { throw 'No connected runtime snapshot available' }
+    if($current.Radio.AudioTelemetryEnabled -eq $false -or $current.Host.AudioTelemetryEnabled -eq $false){
+        Write-Output 'Extended audio telemetry is unavailable in this build. Use the Diagnostic build.'
+        return
+    }
+    if($sample -eq 1){New-Item -ItemType Directory -Force -Path $EvidenceDirectory | Out-Null}
     $text | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $EvidenceDirectory "status-$sample.json")
     if ($previous) {
         for ($slot = 0; $slot -lt $current.Slots.Count; $slot++) {

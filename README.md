@@ -46,11 +46,13 @@ expired audio can be discarded without treating it as a lost radio connection.
 The host manages device lifecycle through shared memory and Windows events.
 See [component, thread and connection diagrams](docs/ARCHITECTURE.md) for details.
 
-## RC.8.3 Preview
+## RC.8.3
 
-The preview uses P3 by default and adds RAM diagnostics for audio scheduling.
-The [preview notes](docs/releases/RELEASE-rc.8.3-preview.1.md) cover updating
-RC.8.2, switching to P6 and collecting a shareable diagnostic snapshot.
+RC.8.3 defaults to MMCSS P3 and retains P6 as a selectable profile. The public
+build exposes device, recovery and MMCSS status in RAM. The local Diagnostic
+build also provides audio timing counters and snapshot comparisons. See the
+[RC.8.3 release notes](docs/releases/RELEASE-rc.8.3.md) and
+[build instructions](docs/INSTALLER.md#build).
 
 ## What changed in RC.7
 

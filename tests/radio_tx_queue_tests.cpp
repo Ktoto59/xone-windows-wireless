@@ -66,10 +66,10 @@ int main(){try{
         std::vector<RadioTxQueue::Result> results;until([&]{auto r=queue.poll();results.insert(results.end(),r.begin(),r.end());return results.size()==4;});
         require((sent==std::vector<int>{1,3,2}));
         require(std::all_of(results.begin(),results.end(),[&](const auto &r){return r.finished>=before && r.finished<=RadioTxQueue::Clock::now();}));
-        require(std::any_of(results.begin(),results.end(),[](const auto &r){return r.token==2 && r.start_lateness_us>=10000;}));
-        require(std::any_of(results.begin(),results.end(),[&](const auto &r){return r.token==2 && r.started>=before && r.started<=r.finished;}));
-        require(std::any_of(results.begin(),results.end(),[](const auto &r){return r.token==4 && r.status==-18 && !r.packets;}));
-        require(std::any_of(results.begin(),results.end(),[](const auto &r){return r.token==4 && r.started==RadioTxQueue::Clock::time_point{};}));
+        XONE_AUDIO_TELEMETRY(require(std::any_of(results.begin(),results.end(),[](const auto &r){return r.token==2 && r.start_lateness_us>=10000;}));)
+        XONE_AUDIO_TELEMETRY(require(std::any_of(results.begin(),results.end(),[&](const auto &r){return r.token==2 && r.started>=before && r.started<=r.finished;}));)
+        require(std::any_of(results.begin(),results.end(),[](const auto &r){return r.token==4 && r.status==-18;}));
+        XONE_AUDIO_TELEMETRY(require(std::any_of(results.begin(),results.end(),[](const auto &r){return r.token==4 && r.started==RadioTxQueue::Clock::time_point{};}));)
     }
     {
         std::atomic_bool entered=false;

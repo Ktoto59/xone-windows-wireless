@@ -13,20 +13,22 @@ jobs:
       - name: Build C++ bridge
         shell: cmd
         run: scripts\Build-CppBridge.cmd
-      - name: Build C++ host and production candidate
+      - name: Build and test the P3 Release profile
         shell: cmd
-        run: scripts\Build-Appliance.cmd
+        run: scripts\Build-Appliance.cmd --release
       - name: Test C++ recovery, journals and Python parity
         shell: cmd
         run: scripts\Test-CppBridge.cmd
       - name: Test Python reference and loopback faults
         run: python -m unittest discover -s tests -p '*tests.py'
-      - name: Build and check runtime without diagnostics
+      - name: Build and test the P3 Diagnostic profile
         shell: cmd
-        run: scripts\Build-Appliance.cmd --no-diagnostics outputs\appliance-no-diagnostics
-      - name: Build and test the P6 release configuration
-        shell: cmd
-        run: scripts\Build-Appliance.cmd --release outputs\appliance-release
+        run: scripts\Build-Appliance.cmd --diagnostics
+      - name: Test Diagnostic RAM status and snapshot comparison
+        shell: pwsh
+        run: |
+          $env:XONE_TEST_CANDIDATE = 'outputs/appliance-diagnostic'
+          python -m unittest discover -s tests -p runtime_state_integration_tests.py
   public-content:
     runs-on: ubuntu-latest
     steps:

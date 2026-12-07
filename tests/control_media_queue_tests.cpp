@@ -13,12 +13,12 @@ int main(){try{
     for(int n=0;n<128;++n)queue.push(n,false,1,now);
     for(int n=0;n<10000;++n)queue.push(10000+n,true,1,now);
     queue.push(20000,true,2,now);
-    check(queue.reliable_size()==128 && queue.media_size()==5 && queue.dropped_media()==9996,"Audio displaced reliable traffic or another peer");
+    check(queue.reliable_size()==128 && queue.media_size()==5 XONE_AUDIO_TELEMETRY(&& queue.dropped_media()==9996),"Audio displaced reliable traffic or another peer");
     bool overflow=false;try{queue.push(999,false,1,now);}catch(const std::overflow_error &){overflow=true;}
     check(overflow && queue.reliable_size()==128,"Control saturation was silent");
     auto first=queue.drain(now,64),second=queue.drain(now,64);
     for(int n=0;n<64;++n){check(first[n]==n,"Reliable FIFO/order lost");check(second[n]==n+64,"Control barrier was overtaken");}
-    check(queue.drain(now+33ms).empty() && queue.dropped_media()==10001,"Expired media retained");
+    check(queue.drain(now+33ms).empty() XONE_AUDIO_TELEMETRY(&& queue.dropped_media()==10001),"Expired media retained");
     queue.push(42,false,1,now);check(queue.drain(now+10s).front()==42,"Service data expired with audio");
 
     xone::RadioEventQueue rx;xone::RadioEvent media;media.kind=xone::RadioEvent::Kind::gip;media.wcid=1;media.address={1,2,3,4,5,6};

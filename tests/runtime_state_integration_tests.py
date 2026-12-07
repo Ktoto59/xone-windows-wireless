@@ -13,9 +13,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class RuntimeStateIntegrationTests(unittest.TestCase):
     def test_query_and_stop_use_memory_despite_stale_files(self):
-        candidate = Path(os.environ.get('XONE_TEST_CANDIDATE', ROOT/'outputs/appliance-candidate'))
+        candidate = Path(os.environ.get('XONE_TEST_CANDIDATE', ROOT/'outputs/appliance-release'))
         if not (candidate/'runtime-state-tests.exe').exists():
             self.skipTest('Build-Appliance.cmd must complete first')
+        capabilities = json.loads((candidate/'runtime-capabilities.json').read_text(encoding='utf-8'))
+        telemetry = capabilities['AudioTelemetryEnabled']
         with tempfile.TemporaryDirectory(dir=ROOT/'work', prefix='memory-ipc-') as directory:
             root = Path(directory)
             output = root/'outputs'
@@ -25,7 +27,7 @@ class RuntimeStateIntegrationTests(unittest.TestCase):
                 shutil.copy2(candidate/name, output/name)
             stale = root/'work/maintenance-status.json'
             stale.write_text('{"Phase":"Stale","Process":{"Pid":0}}', encoding='utf-8')
-            (root/'release-manifest.json').write_text('{"Version":"0.1.0-rc.8.3-preview.1"}', encoding='utf-8')
+            (root/'release-manifest.json').write_text('{"Version":"0.1.0-rc.8.3"}', encoding='utf-8')
             profile_config = root/'config/devices.local.json'
             profile_config.parent.mkdir()
             profile_config.write_text('{"Version":1,"IdlePowerEnabled":false,"Devices":[]}', encoding='utf-8')
@@ -66,14 +68,25 @@ class RuntimeStateIntegrationTests(unittest.TestCase):
                                                   str(root)], text=True, encoding='utf-8')
                 self.assertEqual(json.loads(result)['Phase'], 'Testing')
                 snapshot_script = ROOT/'scripts/Get-AudioSchedulingStatus.ps1'
-                for expected in ('Comparable', 'RadioProcessChanged', 'AssociationChanged', 'GenerationChanged'):
+                if not telemetry:
+                    snapshot = json.loads(subprocess.check_output(
+                        [*runner, str(snapshot_script), '-Root', str(root)], text=True, encoding='utf-8'))
+                    self.assertIs(snapshot['AudioTelemetryEnabled'], False)
+                    self.assertEqual(snapshot['State'], 'Unavailable')
+                    self.assertEqual(snapshot['Profile']['Applied'], 'P3')
+                    for key in ('Delays', 'RadioTx', 'Slots', 'Rx'):
+                        self.assertNotIn(key, snapshot)
+                    self.assertNotIn('Delays', state['Radio']['AudioScheduling'])
+                comparisons = ('Comparable', 'RadioProcessChanged', 'AssociationChanged', 'GenerationChanged') if telemetry else ()
+                for expected in comparisons:
                     command = [*runner, str(compare), str(snapshot_script), str(root), expected]
                     compact = subprocess.check_output(command, text=True, encoding='utf-8')
                     self.assertNotIn('fixture-private', compact)
                     self.assertNotIn('fixture-mac', compact)
                     data = json.loads(compact)
                     self.assertEqual(data['Profile']['Applied'], 'P3')
-                    self.assertEqual(data['RuntimeVersion'], '0.1.0-rc.8.3-preview.1')
+                    self.assertIs(data['AudioTelemetryEnabled'], True)
+                    self.assertEqual(data['RuntimeVersion'], '0.1.0-rc.8.3')
                     self.assertIsNotNone(data['RadioSnapshotAgeMs'])
                     delta = data['Comparison']
                     if expected == 'RadioProcessChanged':

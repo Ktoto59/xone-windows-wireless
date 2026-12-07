@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "winusb_transport.hpp"
 #include "protocol.hpp"
+#include "../assets/branding/version.h"
 #include "session.hpp"
 #include "raw_gip_router.hpp"
 #include "auto_gip_router.hpp"
@@ -345,7 +346,11 @@ public:
                         if(!read)break;
                         const auto bytes=read->bytes;
                         if (bytes.empty()) continue;
+#if XONE_ENABLE_AUDIO_TELEMETRY
                         ++count_;
+#else
+                        if(!wake_)++count_;
+#endif
                         if (capture) {
                             const auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(read->observed-start_).count();
                             const auto hex=xone::hex(bytes);
@@ -372,10 +377,12 @@ public:
                                 events_.push_classified(std::move(event),media,read->observed);
                             }
                             if(notify)wake_->notify();
+                            XONE_AUDIO_TELEMETRY(
                             const auto elapsed=std::chrono::duration_cast<std::chrono::microseconds>(
                                 std::chrono::steady_clock::now()-read->observed).count();
                             stats.max_dispatch_us.store(std::max(stats.max_dispatch_us.load(std::memory_order_relaxed),
                                 static_cast<uint64_t>(elapsed)),std::memory_order_relaxed);
+                            )
                         }else {std::lock_guard lock(output_mutex_);show_radio(event);}
                     }
                 } catch (const std::exception &e) {
@@ -399,20 +406,32 @@ public:
     }
     xone::MmcssRegistration mmcss_registration(size_t index)const noexcept{return mmcss_[index].read();}
     HANDLE worker_handle(size_t index)noexcept{return index<threads_.size()?threads_[index].native_handle():nullptr;}
-    xone::Json telemetry(){
+    xone::Json status(){
+        XONE_AUDIO_TELEMETRY(
         uint64_t drops;
         size_t high_water;
         {std::lock_guard lock(mutex_);drops=events_.dropped_media();high_water=events_.reliable_high_water();}
+        )
         xone::Json endpoints=xone::Json::object();
         for(unsigned i=0;i<rx_stats_.size();++i){
             const auto &s=rx_stats_[i];
-            endpoints[i==0?"0x84":"0x85"]={{"Depth",s.depth.load()},{"MinPendingObserved",s.min_pending.load()},
-                {"NoPendingRuns",s.empty_runs.load()},{"MaxUserRearmUs",s.max_rearm_us.load()},
-                {"MaxUserCompletionToEnqueueUs",s.max_dispatch_us.load()},{"SubmissionErrors",s.submission_errors.load()},
+            auto &endpoint=endpoints[i==0?"0x84":"0x85"];
+            endpoint={{"Depth",s.depth.load()},{"SubmissionErrors",s.submission_errors.load()},
                 {"CancelDrainErrors",s.drain_errors.load()}};
+            XONE_AUDIO_TELEMETRY(
+                endpoint["MinPendingObserved"]=s.min_pending.load();
+                endpoint["NoPendingRuns"]=s.empty_runs.load();
+                endpoint["MaxUserRearmUs"]=s.max_rearm_us.load();
+                endpoint["MaxUserCompletionToEnqueueUs"]=s.max_dispatch_us.load();
+            )
         }
-        return {{"Rx",std::move(endpoints)},{"InvalidRxDepth",invalid_depth_},{"RxMediaDrops",drops},{"RxControlHighWater",high_water},
-            {"MaxWriteMutexWaitUs",usb_.max_write_lock_us()},{"TxDrainErrors",usb_.write_drain_errors()}};
+        xone::Json result={{"Rx",std::move(endpoints)},{"InvalidRxDepth",invalid_depth_},{"TxDrainErrors",usb_.write_drain_errors()}};
+        XONE_AUDIO_TELEMETRY(
+            result["RxMediaDrops"]=drops;
+            result["RxControlHighWater"]=high_water;
+            result["MaxWriteMutexWaitUs"]=usb_.max_write_lock_us();
+        )
+        return result;
     }
 };
 void check_mt76(int result,usb_device &usb,const char *operation) {
@@ -508,7 +527,8 @@ int radio_test(const Options &opt,bool controller=false,bool run=false) {
             if(!MoveFileExW(temporary.c_str(),destination.c_str(),MOVEFILE_REPLACE_EXISTING))throw std::runtime_error("Cannot replace controller status file");
         },[&]{return !opt.stop_file.empty() && std::filesystem::exists(opt.stop_file);});
         const auto profile=xone::experimental_audio_profile();
-        uint64_t session_ticks=0,session_iterations=0,radio_snapshot_sequence=0,max_wake_us=0,max_batch_us=0,max_rx_to_session_us=0;
+        uint64_t radio_snapshot_sequence=0;
+        XONE_AUDIO_TELEMETRY(uint64_t session_ticks=0,session_iterations=0,max_wake_us=0,max_batch_us=0,max_rx_to_session_us=0;)
         std::string previous_status;
         xone::StatusSchedule status_schedule(opt.verbose?std::chrono::milliseconds(100):std::chrono::milliseconds(2000));
         auto save_status=[&](bool running){
@@ -537,19 +557,22 @@ int radio_test(const Options &opt,bool controller=false,bool run=false) {
                     <<",\"LastAssociationSequence\":"<<(c.last_association_sequence?std::to_string(*c.last_association_sequence):"null");
                 json<<",\"MalformedGipPackets\":"<<c.malformed_gip_packets
                     <<",\"OutputRecovering\":"<<c.output_recovering<<",\"OutputRecoveryAttempt\":"<<c.output_recovery_attempt<<",\"OutputError\":"<<xone::Json(c.output_error).dump();
-                json<<",\"UsbTx\":{\"Packets\":"<<c.usb_tx.packets<<",\"Over8ms\":"<<c.usb_tx.over_8ms
-                    <<",\"MaxUs\":"<<c.usb_tx.max_us<<",\"LastUs\":"<<c.usb_tx.last_us<<",\"MaxQueueWaitUs\":"<<c.usb_tx.max_queue_us<<",\"MaxStartLatenessUs\":"<<c.usb_tx.max_start_lateness_us<<",\"Expired\":"<<c.usb_tx.expired<<",\"Failed\":"<<c.usb_tx.failed
+                json<<",\"UsbTx\":{\"Failed\":"<<c.usb_tx.failed;
+                XONE_AUDIO_TELEMETRY(
+                json<<",\"Packets\":"<<c.usb_tx.packets<<",\"Over8ms\":"<<c.usb_tx.over_8ms
+                    <<",\"MaxUs\":"<<c.usb_tx.max_us<<",\"LastUs\":"<<c.usb_tx.last_us<<",\"MaxQueueWaitUs\":"<<c.usb_tx.max_queue_us<<",\"MaxStartLatenessUs\":"<<c.usb_tx.max_start_lateness_us<<",\"Expired\":"<<c.usb_tx.expired
                     <<",\"AudioPackets\":"<<c.usb_tx.audio_packets<<",\"ControlPackets\":"<<c.usb_tx.control_packets
                     <<",\"AudioQueueOver1ms\":"<<c.usb_tx.audio_queue_over_1ms<<",\"AudioQueueOver4ms\":"<<c.usb_tx.audio_queue_over_4ms<<",\"AudioQueueOver8ms\":"<<c.usb_tx.audio_queue_over_8ms
-                    <<",\"AudioStartGapBuckets\":"<<xone::Json(c.usb_tx.audio_start_gaps).dump()
-                    <<",\"LastErrorStatus\":"<<c.usb_tx.last_error_status<<",\"LastNativeError\":"<<c.usb_tx.last_native_error<<",\"LastErrorBytes\":"<<c.usb_tx.last_error_bytes<<"},\"Audio\":";
+                    <<",\"AudioStartGapBuckets\":"<<xone::Json(c.usb_tx.audio_start_gaps).dump();
+                )
+                json<<",\"LastErrorStatus\":"<<c.usb_tx.last_error_status<<",\"LastNativeError\":"<<c.usb_tx.last_native_error<<",\"LastErrorBytes\":"<<c.usb_tx.last_error_bytes<<"},\"Audio\":";
                 if(c.audio){json<<"{\"Stage\":\""<<c.audio->stage<<"\",\"InputRate\":"<<c.audio->input_rate<<",\"OutputRate\":"<<c.audio->output_rate<<",\"InputChannels\":"<<unsigned(c.audio->input_channels)<<",\"OutputChannels\":"<<unsigned(c.audio->output_channels)<<",\"ReceivedPackets\":"<<c.audio->received_packets<<",\"SilencePackets\":"<<c.audio->silence_packets<<",\"PlaybackPackets\":"<<c.audio->playback_packets<<",\"CapturePackets\":"<<c.audio->capture_packets<<",\"WindowsEndpoint\":"<<(!c.audio->endpoints.render.empty() && !c.audio->endpoints.capture.empty())<<",\"SyntheticGamepadParent\":"<<c.audio->synthetic_parent<<",\"RenderId\":\""<<c.audio->endpoints.render<<"\",\"CaptureId\":\""<<c.audio->endpoints.capture<<"\"}";}
                 else json<<"null";
                 json<<'}';
             }
             json<<"],\"RecentRadioRemovals\":[";bool first_removal=true;
             for(const auto &r:session.removals()){if(!first_removal)json<<',';first_removal=false;json<<"{\"Mac\":\""<<r.mac<<"\",\"Reason\":\""<<r.reason<<"\",\"Wcid\":"<<unsigned(r.wcid)<<",\"TickMs\":"<<r.tick_ms<<'}';}
-            auto schedule_stats=receiver.telemetry();
+            auto schedule_stats=receiver.status();
             const auto main_mmcss=scheduling.registration(),tx_mmcss=session.tx_mmcss_registration();
             const auto rx84=receiver.mmcss_registration(0),rx85=receiver.mmcss_registration(1);
             const bool observed=main_mmcss.tid && tx_mmcss.tid && rx84.tid && rx85.tid;
@@ -560,19 +583,25 @@ int radio_test(const Options &opt,bool controller=false,bool run=false) {
                     !tx_mmcss.tid && !(run && opt.native_usb && raw_output)?"Unavailable":!observed?"Pending":applied?"Applied":"Degraded"}};
             schedule_stats["Workers"]={{"Session",main_mmcss.json(GetCurrentThread())},{"Receiver84",rx84.json(receiver.worker_handle(0))},
                 {"Receiver85",rx85.json(receiver.worker_handle(1))},{"MediaTx",tx_mmcss.json(session.tx_worker_handle())}};
-            schedule_stats["SessionIterations"]=session_iterations;
-            schedule_stats["Delays"]=session.scheduling_delays();
+            XONE_AUDIO_TELEMETRY(
+                schedule_stats["SessionIterations"]=session_iterations;
+                schedule_stats["Delays"]=session.scheduling_delays();
+            )
             if(memory){
                 schedule_stats["RadioPid"]=GetCurrentProcessId();
                 schedule_stats["SnapshotSequence"]=++radio_snapshot_sequence;
                 schedule_stats["PublishedTickMs"]=GetTickCount64();
             }
+            XONE_AUDIO_TELEMETRY(
             schedule_stats["MaxUserSessionWakeUs"]=max_wake_us;
             schedule_stats["MaxSessionBatchUs"]=max_batch_us;
             schedule_stats["MaxUserRxToSessionUs"]=max_rx_to_session_us;
             schedule_stats["TxMediaQueueDrops"]=session.tx_media_drops();
-            json<<"],\"RadioPower\":\""<<radio_power<<"\",\"OutputRouteFailures\":"<<(raw_output?raw_output->failures():0)<<",\"SessionTicks\":"<<session_ticks
-                <<",\"RuntimeFileIoErrors\":"<<(runtime_files?runtime_files->io_errors():0)<<",\"AudioScheduling\":"<<schedule_stats.dump()<<"}\n";
+            )
+            json<<"],\"RadioPower\":\""<<radio_power<<"\",\"OutputRouteFailures\":"<<(raw_output?raw_output->failures():0);
+            XONE_AUDIO_TELEMETRY(json<<",\"SessionTicks\":"<<session_ticks;)
+            json<<",\"RuntimeVersion\":\"" XONE_VERSION "\",\"RadioVersion\":\"" XONE_VERSION
+                "\",\"AudioTelemetryEnabled\":"<<bool(XONE_ENABLE_AUDIO_TELEMETRY)<<",\"RuntimeFileIoErrors\":"<<(runtime_files?runtime_files->io_errors():0)<<",\"AudioScheduling\":"<<schedule_stats.dump()<<"}\n";
             const auto text=json.str();if(text==previous_status)return;
             if(memory && !memory->publish(xone::RuntimeState::radio,text))return;
             if(runtime_files && !opt.status_file.empty())runtime_files->publish(text);
@@ -586,18 +615,28 @@ int radio_test(const Options &opt,bool controller=false,bool run=false) {
         batch.reserve(xone::ControlMediaQueue<xone::RadioEvent>::batch_size);
         try {
             while (!interrupted && std::chrono::steady_clock::now()<end && !(memory && memory->radio_stopped()) && !(runtime_files && runtime_files->stop_requested())) {
+                XONE_AUDIO_TELEMETRY(
                 ++session_iterations;
                 const auto notified=wake.take_timestamp();
                 const auto batch_started=std::chrono::steady_clock::now();
                 if(notified!=std::chrono::steady_clock::time_point{})
                     max_wake_us=std::max(max_wake_us,static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(batch_started-notified).count()));
+                )
                 receiver.check();
                 const bool rx_remaining=receiver.drain(batch);
                 for (const auto &event:batch){
+                    XONE_AUDIO_TELEMETRY(
                     const auto dispatch=std::chrono::steady_clock::now();
                     max_rx_to_session_us=std::max(max_rx_to_session_us,static_cast<uint64_t>(
                         std::chrono::duration_cast<std::chrono::microseconds>(dispatch-event.arrived).count()));
-                    if(idle_power)idle_power->wake(dispatch,"wireless-event");
+                    )
+                    if(idle_power){
+#if XONE_ENABLE_AUDIO_TELEMETRY
+                        idle_power->wake(dispatch,"wireless-event");
+#else
+                        idle_power->wake(std::chrono::steady_clock::now(),"wireless-event");
+#endif
+                    }
                     session.process(event);
                 }
                 const auto now=std::chrono::steady_clock::now();
@@ -608,9 +647,9 @@ int radio_test(const Options &opt,bool controller=false,bool run=false) {
                 const bool periodic=now>=next_tick;
                 session.tick(now,periodic);
                 const auto serviced=std::chrono::steady_clock::now();
-                max_batch_us=std::max(max_batch_us,static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(serviced-batch_started).count()));
+                XONE_AUDIO_TELEMETRY(max_batch_us=std::max(max_batch_us,static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(serviced-batch_started).count()));)
                 if(periodic){
-                    ++session_ticks;
+                    XONE_AUDIO_TELEMETRY(++session_ticks;)
                     if(idle_power)idle_power->update(serviced,session.has_clients() || session.pairing_active());
                     next_tick=serviced+std::chrono::milliseconds(idle_power && idle_power->armed()?100:session.audio_active() || opt.output==L"usb-gip"?1:5);
                     std::cout.flush();

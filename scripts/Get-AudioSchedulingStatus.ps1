@@ -85,8 +85,23 @@ $liveRadioId=if($radioLive){$radioId}
 $s=if($radioLive){$ram.Radio.AudioScheduling}else{$null}
 if($null -ne $s.RadioPid -and $s.RadioPid -ne $radioId.Pid){$s=$null}
 $manifest=Read-XoneJson (Join-Path $Root 'release-manifest.json')
+$telemetry=$ram.Radio.AudioTelemetryEnabled
+if($null -eq $telemetry){$telemetry=$ram.Host.AudioTelemetryEnabled}
+if($null -eq $telemetry){$telemetry=$ram.Runtime.AudioTelemetryEnabled}
+if($telemetry -eq $false){
+    [pscustomobject][ordered]@{
+        SchemaVersion=1; CapturedAtUtc=[datetime]::UtcNow.ToString('o')
+        RuntimeVersion=if($ram.Runtime.RuntimeVersion){$ram.Runtime.RuntimeVersion}else{$manifest.Version}
+        AudioTelemetryEnabled=$false; State='Unavailable'
+        Message='Extended audio telemetry is unavailable in this build. Use the Diagnostic build.'
+        HostPid=$ram.Runtime.Worker.Pid; RadioPid=$liveRadioId.Pid
+        Profile=Copy-Fields $s.Profile @('Selected','Applied','State')
+        Workers=Copy-Group $s.Workers @('Session','Receiver84','Receiver85','MediaTx') $workerFields
+    } | ConvertTo-Json -Depth 10
+    return
+}
 $snapshot=[pscustomobject][ordered]@{
-    SchemaVersion=1; CapturedAtUtc=[datetime]::UtcNow.ToString('o'); RuntimeVersion=$manifest.Version
+    SchemaVersion=1; CapturedAtUtc=[datetime]::UtcNow.ToString('o'); RuntimeVersion=$manifest.Version; AudioTelemetryEnabled=$telemetry
     HostPid=$ram.Runtime.Worker.Pid; RadioPid=$liveRadioId.Pid; RadioStartTicks=$liveRadioId.StartTicks
     Profile=Copy-Fields $s.Profile @('Selected','Applied','State')
     Radio=Copy-Fields $s ($radioCounters+@('InvalidRxDepth','RxControlHighWater','MaxWriteMutexWaitUs','MaxUserSessionWakeUs',
@@ -120,7 +135,9 @@ $snapshot | Add-Member -NotePropertyName RadioSnapshotAgeMs -NotePropertyValue (
 if($PSBoundParameters.ContainsKey('Previous')){
     if($Previous.SchemaVersion -ne 1){throw 'Previous must be a snapshot from this script parsed by ConvertFrom-Json.'}
     $comparison=[ordered]@{State='Comparable';Radio=$null;Rx=$null;Delays=$null;RadioTx=@();Slots=@()}
-    if($null -eq $snapshot.RadioPid -or $null -eq $Previous.RadioPid -or
+    if($Previous.AudioTelemetryEnabled -eq $false){
+        $comparison.State='PreviousTelemetryUnavailable'
+    }elseif($null -eq $snapshot.RadioPid -or $null -eq $Previous.RadioPid -or
        $null -eq $snapshot.RadioStartTicks -or $null -eq $Previous.RadioStartTicks){
         $comparison.State='MissingRadioIdentity'
     }elseif($snapshot.RadioPid -ne $Previous.RadioPid -or $snapshot.RadioStartTicks -ne $Previous.RadioStartTicks){

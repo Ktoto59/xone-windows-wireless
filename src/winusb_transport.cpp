@@ -189,8 +189,10 @@ UsbTransmitResult WinUsbTransport::write_async(std::span<const uint8_t> packet,s
         if(Clock::now()>=lock_deadline)return deadline==Clock::time_point::max()?usb_write_failure(ERROR_SEM_TIMEOUT):UsbTransmitResult{-18};
         if(lock.try_lock_until(std::min(lock_deadline,Clock::now()+std::chrono::milliseconds(10))))break;
     }
+    XONE_AUDIO_TELEMETRY(
     const auto lock_us=static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-lock_started).count());
     max_write_lock_us_.store(std::max(max_write_lock_us_.load(std::memory_order_relaxed),lock_us),std::memory_order_relaxed);
+    )
     if(stop.stop_requested())return usb_write_failure(ERROR_OPERATION_ABORTED,true);
     if(std::chrono::steady_clock::now()>deadline)return -18;
     if(packet.empty() || packet.size()>4096)return {-5,ERROR_INVALID_PARAMETER};

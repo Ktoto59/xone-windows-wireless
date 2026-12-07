@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "audio_telemetry.hpp"
 #include "runtime_state.hpp"
 #include <iostream>
 using namespace xone;using namespace std::chrono_literals;
@@ -58,17 +59,23 @@ int wmain(int argc,wchar_t **argv){try{
         memory.publish(RuntimeState::host,Json({{"Phase","Testing"},{"Process",identity}}).dump());
         memory.publish(RuntimeState::running,Json({{"Running",true},{"Worker",identity},{"Radio",identity}}).dump());
         const auto now=GetTickCount64();
-        const Json audio_schedule={{"RadioPid",GetCurrentProcessId()},{"PublishedTickMs",now},{"TxMediaQueueDrops",0},
+        Json audio_schedule={{"RadioPid",GetCurrentProcessId()},{"PublishedTickMs",now},
             {"Profile",{{"Selected","P3"},{"Applied","P3"},{"State","Applied"}}},
-            {"Delays",{{"CoreToSession",{{"Count",10},{"MaxUs",8000},{"Over1ms",4}}}}},
             {"Rx",{{"0x84",{{"Depth",4},{"SubmissionErrors",0}}}}}};
-        const Json controller={{"Wcid",1},{"SessionGeneration",5},{"Mac","fixture-mac"},
-            {"UsbTx",{{"AudioPackets",8},{"MaxUs",2000},{"AudioStartGapBuckets",{0,0,8}}}}};
-        const Json radio={{"AudioScheduling",audio_schedule},{"Controllers",Json::array({controller})}};
-        memory.publish(RuntimeState::radio,radio.dump());
+        Json controller={{"Wcid",1},{"SessionGeneration",5},{"Mac","fixture-mac"}};
         Json slot={{"RadioPid",GetCurrentProcessId()},{"Wcid",1},{"AssociationId",2},{"Generation",3},{"PublishedTickMs",now},
-            {"VirtualSerial","fixture-private"},{"RenderRephases",2},{"RenderPcmDiscardedFrames",0},
-            {"RenderBlockedByTx",{{"Episodes",2},{"MaxUs",17000}}}};
+            {"VirtualSerial","fixture-private"}};
+        XONE_AUDIO_TELEMETRY(
+            audio_schedule["TxMediaQueueDrops"]=0;
+            audio_schedule["Delays"]={{"CoreToSession",{{"Count",10},{"MaxUs",8000},{"Over1ms",4}}}};
+            controller["UsbTx"]={{"AudioPackets",8},{"MaxUs",2000},{"AudioStartGapBuckets",{0,0,8}}};
+            slot["RenderRephases"]=2;
+            slot["RenderPcmDiscardedFrames"]=0;
+            slot["RenderBlockedByTx"]={{"Episodes",2},{"MaxUs",17000}};
+        )
+        const Json radio={{"AudioScheduling",audio_schedule},{"Controllers",Json::array({controller})},
+            {"AudioTelemetryEnabled",bool(XONE_ENABLE_AUDIO_TELEMETRY)}};
+        memory.publish(RuntimeState::radio,radio.dump());
         memory.publish(0,slot.dump());
         until([&]{return memory.read(RuntimeState::host).value("Phase",std::string{})=="Testing";});
         std::cout<<"READY"<<std::endl;return WaitForSingleObject(memory.stop_event(),15000)==WAIT_OBJECT_0?0:1;

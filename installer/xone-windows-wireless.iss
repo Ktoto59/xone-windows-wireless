@@ -1,6 +1,9 @@
 ; SPDX-License-Identifier: GPL-2.0-or-later
 #ifndef AppVersion
-  #define AppVersion "0.1.0-rc.8.3-preview.1"
+  #define AppVersion "0.1.0-rc.8.3"
+#endif
+#ifndef BuildSuffix
+  #define BuildSuffix ""
 #endif
 #ifndef StageDir
   #error StageDir must point to a verified public release stage
@@ -19,9 +22,13 @@ AppName=xone Wireless
 SetupMutex=Global\xone-windows-wireless-installer
 DefaultDirName={localappdata}\Programs\xone-windows-wireless
 DefaultGroupName=xone-windows-wireless
-OutputBaseFilename=xone-windows-wireless-{#AppVersion}-Setup-x64
+OutputBaseFilename=xone-windows-wireless-{#AppVersion}{#BuildSuffix}-Setup-x64
 #endif
 AppVersion={#AppVersion}
+VersionInfoVersion=0.1.0.803
+VersionInfoTextVersion={#AppVersion}
+VersionInfoProductVersion=0.1.0.803
+VersionInfoProductTextVersion={#AppVersion}
 AppVerName=xone Wireless {#AppVersion}
 AppPublisher=Ktoto59
 AppPublisherURL=https://github.com/Ktoto59/xone-windows-wireless

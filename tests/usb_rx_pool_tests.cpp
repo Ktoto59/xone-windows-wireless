@@ -99,7 +99,7 @@ static void check_fifo(unsigned depth){
         }
     }
     require(source.finished==2*depth && !source.cancelled && !stats.drain_errors,"Completion race was not drained");
-    require(stats.depth==depth && stats.min_pending==0 && stats.empty_runs>0,"RX depth metrics");
+    require(stats.depth==depth XONE_AUDIO_TELEMETRY(&& stats.min_pending==0 && stats.empty_runs>0),"RX depth metrics");
 }
 
 static void check_pipe_stop(){
@@ -186,9 +186,9 @@ int main(){
         check_pipe_stop();
         SessionWake wake;
         wake.notify();
-        const auto first=wake.take_timestamp();
+        XONE_AUDIO_TELEMETRY(const auto first=wake.take_timestamp();)
         wake.notify();
-        require(wake.take_timestamp()>=first,"Concurrent wake timestamp missing");
+        XONE_AUDIO_TELEMETRY(require(wake.take_timestamp()>=first,"Concurrent wake timestamp missing");)
         require(WaitForSingleObject(wake.event(),0)==WAIT_OBJECT_0,"Signal before wait was lost");
         require(WaitForSingleObject(wake.event(),0)==WAIT_TIMEOUT,"Wake did not coalesce");
         std::cout<<"PASS RX pool depths, FIFO, immediate/pending reads, rearm, unplug, real Win32 cancellation/drain and coalesced wake\n";

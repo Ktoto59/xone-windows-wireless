@@ -34,7 +34,7 @@ public:
     auto drain(Clock::time_point now=Clock::now()){return queue_.drain(now);}
     void drain_into(std::vector<RadioEvent> &batch,Clock::time_point now=Clock::now()){queue_.drain_into(batch,now);}
     bool empty()const{return queue_.empty();}
-    uint64_t dropped_media()const{return queue_.dropped_media();}
-    size_t reliable_high_water()const{return queue_.reliable_high_water();}
+    XONE_AUDIO_TELEMETRY(uint64_t dropped_media()const{return queue_.dropped_media();})
+    XONE_AUDIO_TELEMETRY(size_t reliable_high_water()const{return queue_.reliable_high_water();})
 };
 }

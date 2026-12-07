@@ -26,6 +26,8 @@
 #include "diagnostic_log.hpp"
 #include "experimental_mmcss.hpp"
 #include "runtime_state.hpp"
+#include "audio_telemetry.hpp"
+#include "../assets/branding/version.h"
 #include <iostream>
 namespace {
 using xone::Json;namespace fs=std::filesystem;using Clock=std::chrono::steady_clock;
@@ -252,10 +254,15 @@ class Host {
     void state(std::string phase,std::string error={}){
         Json ready=Json::array(),devices=Json::array();for(const auto &p:peers_){if(p.ready && p.port)ready.push_back(p.model.name);devices.push_back({{"Name",p.model.name},{"Mac",p.model.mac},{"Audio",p.model.audio},{"Port",p.port},{"Generation",p.generation},{"Status",xone::narrow(peer_status(p).wstring())},{"UsbPort",p.model.port},{"Error",p.error},{"RetryCount",p.retry.failures()}});}
         Json status={{"Phase",phase},{"Error",error.empty()?Json(nullptr):Json(error)},{"Process",me_},{"WorkerActive",radio_.alive()},{"RadioActive",radio_.alive()},{"DevicesReady",ready},{"Devices",devices},{"AudioSelected",false},{"RetryCount",radio_retry_.failures()},{"RetryDelaySeconds",radio_retry_.delay().count()},{"LastRadioExit",last_radio_exit_},{"Backend","cpp-headless"},{"CleanupErrors",cleanup_errors_}};
+        status["RuntimeVersion"]=XONE_VERSION;
+        status["HostVersion"]=XONE_VERSION;
+        status["AudioTelemetryEnabled"]=bool(XONE_ENABLE_AUDIO_TELEMETRY);
         if(status==previous_state_)return;
         xone::diagnostic("host_state",{{"phase",phase},{"error",error},{"ready",ready},{"last_radio_exit",last_radio_exit_}},!error.empty());
         if(!memory_.publish(xone::RuntimeState::host,status.dump()))return;
-        const Json running={{"Running",radio_.alive()},{"FallbackOutput","none"},{"NativeController",true},{"NewHeadsetOnly",false},{"BridgeBackend","cpp"},{"Worker",me_},{"Radio",radio_.process.value?identity(radio_.process.value,radio_.pid):Json(nullptr)},{"Devices",devices},{"Error",status["Error"]}};
+        Json running={{"Running",radio_.alive()},{"FallbackOutput","none"},{"NativeController",true},{"NewHeadsetOnly",false},{"BridgeBackend","cpp"},{"Worker",me_},{"Radio",radio_.process.value?identity(radio_.process.value,radio_.pid):Json(nullptr)},{"Devices",devices},{"Error",status["Error"]}};
+        running["RuntimeVersion"]=XONE_VERSION;
+        running["AudioTelemetryEnabled"]=bool(XONE_ENABLE_AUDIO_TELEMETRY);
         if(!memory_.publish(xone::RuntimeState::running,running.dump()))return;
         previous_state_=status;
     }

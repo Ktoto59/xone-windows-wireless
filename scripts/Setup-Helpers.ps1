@@ -8,7 +8,7 @@ $script:XoneFirmwareHash='48084d9fa53b9bb04358f3bb127b7495dc8f7bb0b3ca1437bd24ef
 $script:XoneFirmwareCabHash='65736a84ff4036645b8f8ec602bed91ab6353019c9cb3233decab9feec0f6f04'
 $script:XoneUsbipHash='38cad6d4432b52d5bb9409d9ad03b72fdffc4ada4cd3a48fbeca1a2752a8518a'
 function Get-XoneMemoryHost([string]$Root){
-    foreach($relative in @('outputs','outputs/appliance-candidate')){
+    foreach($relative in @('outputs','outputs/appliance-release','outputs/appliance-diagnostic','outputs/appliance-candidate')){
         $folder=Join-Path $Root $relative
         if([IO.File]::Exists((Join-Path $folder 'runtime-capabilities.json')) -and [IO.File]::Exists((Join-Path $folder 'xone-background.exe'))){return (Join-Path $folder 'xone-background.exe')}
     }

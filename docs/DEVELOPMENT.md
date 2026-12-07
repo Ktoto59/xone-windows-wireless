@@ -33,7 +33,7 @@ does not change bindings, power policy, pairing, or installed binaries.
 .\scripts\Run-Development.ps1 -TakeOverInstalled -TraceLevel lines -Seconds 300
 
 # C++ errors/anomalies and sparse lifecycle context, until explicitly stopped.
-.\scripts\Build-Appliance.cmd
+.\scripts\Build-Appliance.cmd --development
 .\scripts\Run-Development.ps1 -Backend cpp -TakeOverInstalled -Seconds 0
 
 # A/B diagnosis: disable MMCSS only on native USB/IP workers in this session.
@@ -206,7 +206,7 @@ powershell -NoProfile -File tests/release_privacy_tests.ps1
 python scripts/check-public-content.py
 ```
 
-The appliance builder writes candidates under `outputs/appliance-candidate` and
+The `--development` mode writes candidates under `outputs/appliance-candidate` and
 does not replace a running copy. See [INSTALLER.md](INSTALLER.md) for installer,
 source archive and isolated registration/removal smoke checks. Synthetic/loopback
 tests do not access the physical adapter; hardware experiments do.

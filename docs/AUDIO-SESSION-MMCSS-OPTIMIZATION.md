@@ -1,5 +1,12 @@
 # Session/main scheduling in RC.8.3 Preview
 
+
+RC.8.3 exposes detailed audio scheduling counters and snapshot comparison in
+the Diagnostic build. Use the [Diagnostic build instructions](INSTALLER.md#build)
+to reproduce the instrumentation described below. The public build reports
+`AudioTelemetryEnabled = false` and continues to report basic device status,
+the selected and applied profile, and MMCSS registration results.
+
 The Windows x64 preview is `0.1.0-rc.8.3-preview.1` on
 `audio-starvation-optimization`, based on `7771ca6102ac49399aa765b753b966e0b767040f`.
 The final Git SHA is `BaseCommit` in the `release-manifest.json` in Setup

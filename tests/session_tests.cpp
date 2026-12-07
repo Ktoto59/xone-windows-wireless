@@ -481,7 +481,7 @@ int main() {
             raw.tx={{1,1,audio,true},{1,2,control,false},{1,3,audio,true,std::chrono::steady_clock::now()-std::chrono::seconds(1)},{1,4,control,false}};
             session.tick();
             check(raw.completed==std::vector<std::pair<uint32_t,int>>{{2,0},{4,0},{1,0},{3,-18}},"Control priority or explicit PCM expiry failed");
-            check(session.has_clients() && session.status()[0].usb_tx.packets==3 && !usb.sticky_error,"Stale PCM reached USB or killed RF session");
+            check(session.has_clients() XONE_AUDIO_TELEMETRY(&& session.status()[0].usb_tx.packets==3) && !usb.sticky_error,"Stale PCM reached USB or killed RF session");
             session.close();
         });
         test("USB brokers isolate WCIDs, equal completion tokens and reassociation",[]{
@@ -670,11 +670,13 @@ int main() {
             raw.requests={std::move(media)};wait([&]{session.tick();return raw.results.size()>=2;});
             check(raw.results.size()==2 && raw.results.back()==std::pair<uint32_t,int>{3,0},"Old completion reached reused WCID");
             session.tick();session.tick();
+            XONE_AUDIO_TELEMETRY(
             const auto delays=session.scheduling_delays();
             for(const auto &[name,delay]:delays.items()){
                 (void)name;check(delay["Count"]==1,"Audio delay counted twice or included unrelated control");
             }
             check(delays["CoreToSession"]["Over2ms"]==1 && delays["CoreToSession"]["Over4ms"]==0,"Core→Session threshold was wrong");
+            )
             session.close();
         });
         test("Failed association can reconnect without pairing; healthy repeats and stale WCID events are retained safely",[]{

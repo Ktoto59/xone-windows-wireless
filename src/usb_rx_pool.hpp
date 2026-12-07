@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include "win_event.hpp"
+#include "audio_telemetry.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -27,8 +28,8 @@ inline std::optional<unsigned> parse_usb_rx_depth(std::wstring_view value){
 }
 
 struct UsbRxStats {
-    std::atomic_uint64_t depth{},min_pending{},empty_runs{},max_rearm_us{},
-        max_dispatch_us{},submission_errors{},drain_errors{};
+    std::atomic_uint64_t depth{},submission_errors{},drain_errors{};
+    XONE_AUDIO_TELEMETRY(std::atomic_uint64_t min_pending{},empty_runs{},max_rearm_us{},max_dispatch_us{};)
 };
 
 // Owned by one Receiver. WinUSB queues per pipe with RAW_IO disabled; retire
@@ -53,7 +54,8 @@ template<class Api> class UsbRxPool {
     WinEvent stop_event_{true};
     std::stop_token stop_;
     std::stop_callback<SignalStop> signal_stop_;
-    bool submission_failed_=false,empty_run_=false;
+    bool submission_failed_=false;
+    XONE_AUDIO_TELEMETRY(bool empty_run_=false;)
 
     DWORD submit(Slot &slot) noexcept {
         auto error=slot.operation.reset();
@@ -75,6 +77,7 @@ template<class Api> class UsbRxPool {
             slot->pending=false;
         }
     }
+#if XONE_ENABLE_AUDIO_TELEMETRY
     void sample_pending() noexcept {
         uint64_t count=0;
         for(unsigned i=0;i<depth_;++i)
@@ -83,6 +86,7 @@ template<class Api> class UsbRxPool {
         if(count==0 && !empty_run_)++stats_.empty_runs;
         empty_run_=count==0;
     }
+#endif
 public:
     struct Read {std::span<const uint8_t> bytes;Clock::time_point observed;};
 
@@ -92,7 +96,7 @@ public:
         for(unsigned i=0;i<depth_;++i)slots_[i].emplace();
         if(stop_.stop_requested())return;
         stats_.depth=depth_;
-        stats_.min_pending=depth_;
+        XONE_AUDIO_TELEMETRY(stats_.min_pending=depth_;)
         for(unsigned i=0;i<depth_ && !stop_.stop_requested();++i){
             if(const auto error=submit(*slots_[i])){
                 drain();
@@ -125,14 +129,16 @@ public:
         if(error)throw std::system_error(error,std::system_category(),"Complete USB read");
         if(bytes>usb_rx_buffer_size)throw std::runtime_error("Invalid USB read length");
 
-        sample_pending();
+        XONE_AUDIO_TELEMETRY(sample_pending();)
         completed_.swap(slot.buffer);
         if(!submission_failed_ && !stop_.stop_requested()){
             submit(slot);
+            XONE_AUDIO_TELEMETRY(
             if(slot.pending && api_.in_flight(slot.operation.io))empty_run_=false;
             const auto us=std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-observed).count();
             stats_.max_rearm_us.store(std::max(stats_.max_rearm_us.load(std::memory_order_relaxed),
                 static_cast<uint64_t>(us)),std::memory_order_relaxed);
+            )
         }
         head_=(head_+1)%depth_;
         return Read{{completed_.get(),bytes},observed};

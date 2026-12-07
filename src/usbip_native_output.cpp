@@ -28,8 +28,10 @@ struct Client {
     size_t consumed=0,sent=0;
     unsigned phase=0;
     bool dead=false,parse_pending=false,write_blocked=false;
-    std::optional<usbip::Core::Clock::time_point> reply_queued;
-    uint64_t max_reply_flush_us=0;
+    XONE_AUDIO_TELEMETRY(
+        std::optional<usbip::Core::Clock::time_point> reply_queued;
+        uint64_t max_reply_flush_us=0;
+    )
     usbip::Core::Clock::time_point last=usbip::Core::Clock::now();
     explicit Client(SOCKET s):socket(s){
         event=WSACreateEvent();
@@ -49,7 +51,7 @@ struct Client {
         if(sent && output.size()+bytes.size()>limit){output.erase(output.begin(),output.begin()+sent);sent=0;}
         if(output.empty())output.swap(bytes);
         else output.insert(output.end(),bytes.begin(),bytes.end());
-        if(sent<output.size()){const auto now=usbip::Core::Clock::now();if(!reply_queued)reply_queued=now;progress.queued(now);}
+        if(sent<output.size()){const auto now=usbip::Core::Clock::now();XONE_AUDIO_TELEMETRY(if(!reply_queued)reply_queued=now;)progress.queued(now);}
     }
     void flush(){
         if(write_blocked)return;
@@ -63,7 +65,7 @@ struct Client {
             progress.sent(usbip::Core::Clock::now(),sent<output.size());
             if(sent<output.size())return;
         }
-        if(reply_queued){max_reply_flush_us=std::max(max_reply_flush_us,static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(usbip::Core::Clock::now()-*reply_queued).count()));reply_queued.reset();}
+        XONE_AUDIO_TELEMETRY(if(reply_queued){max_reply_flush_us=std::max(max_reply_flush_us,static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(usbip::Core::Clock::now()-*reply_queued).count()));reply_queued.reset();})
         output.clear();sent=0;if(phase==3)dead=true;
     }
     void read(){
@@ -82,22 +84,29 @@ Bytes import_header(bool ok){return {1,17,0,3,0,0,0,static_cast<uint8_t>(ok?0:1)
 struct NativeUsbOutput::Impl {
     struct Message {
         uint8_t kind,wcid;uint32_t token=0;int status=0;Bytes data;
-        usbip::Core::Clock::time_point arrived=usbip::Core::Clock::now(),session_routing{},enqueued{};
+        usbip::Core::Clock::time_point arrived;
+        XONE_AUDIO_TELEMETRY(usbip::Core::Clock::time_point session_routing{},enqueued{};)
     };
     Bytes mac;usbip::Profile profile;usbip::Core core;bool audio,automatic,diagnostics;uint16_t product;uint8_t bound_wcid=0;
     SOCKET listener=INVALID_SOCKET;WSAEVENT accept_event=WSA_INVALID_EVENT;
     HANDLE wake=nullptr,timer=nullptr;std::thread thread;std::mutex mutex;
     bool stopping=false;std::string error;ControlMediaQueue<Message> inbox{4096,4,4};std::vector<RawGipTransmit> tx;
-    uint64_t reported_mailbox_drops=0;usbip::Core::Clock::time_point mailbox_reported_at{};
-    std::string last_usb_error;uint64_t usb_closed=0;std::atomic_uint64_t mailbox_dropped=0;
+    XONE_AUDIO_TELEMETRY(
+        uint64_t reported_mailbox_drops=0;
+        usbip::Core::Clock::time_point mailbox_reported_at{};
+        std::atomic_uint64_t mailbox_dropped=0;
+    )
+    std::string last_usb_error;uint64_t usb_closed=0;
     std::vector<std::unique_ptr<Client>> clients;Client *imported=nullptr;
     std::unique_ptr<LatestSnapshot> status_writer;NativeUsbOutput::StateSink state_sink;
     SessionWake *session_wake;
     usbip::Core::Clock::time_point last_status{};bool mmcss=false,mmcss_requested=false,peer_error=false;DWORD mmcss_error=0;
     DWORD worker_tid=0;
+    XONE_AUDIO_TELEMETRY(
     SchedulingDelay session_to_mailbox,mailbox_to_dispatch;
     uint64_t worker_iterations=0,max_mailbox_delay_us=0,max_radio_batch_us=0,max_socket_dispatch_us=0;
     uint64_t timer_wakes=0,timer_late_1ms=0,timer_late_8ms=0,max_timer_lateness_us=0,max_tx_completion_dispatch_us=0;
+    )
     std::atomic_uint64_t address_revision=0;
     std::atomic_bool streaming_audio=false;
     uint64_t association_id=0,snapshot_sequence=0;
@@ -129,6 +138,7 @@ struct NativeUsbOutput::Impl {
     }
     ~Impl(){ {std::lock_guard lock(mutex);stopping=true;}SetEvent(wake);if(thread.joinable())thread.join();clients.clear();release(); }
     void release(){if(listener!=INVALID_SOCKET)closesocket(listener);if(accept_event!=WSA_INVALID_EVENT)WSACloseEvent(accept_event);if(timer)CloseHandle(timer);if(wake)CloseHandle(wake);WSACleanup();}
+#if XONE_ENABLE_AUDIO_TELEMETRY
     void report_mailbox_drops(size_t high_water){
         const auto total=mailbox_dropped.load();const auto now=usbip::Core::Clock::now();
         if(total!=reported_mailbox_drops && now-mailbox_reported_at>=std::chrono::seconds(1)){
@@ -136,48 +146,58 @@ struct NativeUsbOutput::Impl {
             reported_mailbox_drops=total;mailbox_reported_at=now;
         }
     }
+#endif
     void post(Message m){
         std::unique_lock lock(mutex);
         if(m.kind==1 || m.kind==3){tx.clear();inbox.discard_media([](const auto &){return true;});}
         const auto media=m.kind==4;const auto wcid=m.wcid;const auto arrived=m.arrived;
-        if(m.session_routing!=usbip::Core::Clock::time_point{})m.enqueued=usbip::Core::Clock::now();
+        XONE_AUDIO_TELEMETRY(if(m.session_routing!=usbip::Core::Clock::time_point{})m.enqueued=usbip::Core::Clock::now();)
         try{inbox.push(std::move(m),media,wcid,arrived);}
         catch(const std::overflow_error &){
             const auto queued=inbox.reliable_size();lock.unlock();
             diagnostic("control_mailbox_overflow",{{"association",association_id},{"queued",queued}},true);throw;
         }
-        mailbox_dropped=inbox.dropped_media();
+        XONE_AUDIO_TELEMETRY(mailbox_dropped=inbox.dropped_media();)
         SetEvent(wake);
     }
     void publish(bool connected=true){
         if(!status_writer && !state_sink)return;const auto &s=core.stats();const auto now=usbip::Core::Clock::now();
         const auto current_life=std::tuple{connected,s.wcid,s.generation,peer_error,address_revision.load(),imported!=nullptr,usb_closed,last_usb_error,s.recovery_required};
         if(published_life==current_life && now-last_status<std::chrono::seconds(2))return;
-        const auto cpu_100ns=thread_cpu_100ns(GetCurrentThread());
-        const Json worker={{"ThreadId",worker_tid},{"RequestedTask",mmcss_requested?Json("Pro Audio"):Json(nullptr)},
+        Json worker={{"ThreadId",worker_tid},{"RequestedTask",mmcss_requested?Json("Pro Audio"):Json(nullptr)},
             {"RequestedPriority",nullptr},{"Registered",mmcss},{"RegistrationError",mmcss_error},{"PrioritySet",nullptr},
-            {"ActiveAtStartup",mmcss},{"Cpu100ns",cpu_100ns?Json(*cpu_100ns):Json(nullptr)},{"Iterations",worker_iterations}};
-        const auto &init=core.initialization();const auto progress=core.progress();
+            {"ActiveAtStartup",mmcss}};
+        XONE_AUDIO_TELEMETRY(
+            const auto cpu_100ns=thread_cpu_100ns(GetCurrentThread());
+            worker["Cpu100ns"]=cpu_100ns?Json(*cpu_100ns):Json(nullptr);
+            worker["Iterations"]=worker_iterations;
+            const auto &init=core.initialization();const auto progress=core.progress();
+        )
         std::ostringstream json;json<<std::boolalpha<<"{\"Pid\":"<<product<<",\"Connector\":\""<<device_connector(product).name<<"\",\"UsbImported\":"<<(imported!=nullptr)<<",\"VirtualSerial\":\""<<profile.virtual_serial<<"\",\"AssociationId\":"<<association_id<<",\"RadioConnected\":"<<connected<<",\"Ready\":"<<(connected && core.ready())<<",\"Wcid\":"<<unsigned(s.wcid)<<",\"Generation\":"<<(association_id*100+s.generation)
             <<",\"Backend\":\"cpp\",\"PeerProtocolError\":"<<peer_error<<",\"Mac\":\"";
         {std::lock_guard lock(mutex);constexpr char hex[]="0123456789abcdef";for(auto b:mac)json<<hex[b>>4]<<hex[b&15];}
-        json<<"\",\"PowerCommands\":"<<s.power_commands<<",\"LastPower\":\""<<s.last_power<<"\",\"UsbModeSwitchSuppressed\":"<<s.mode_suppressed<<",\"UsbClosed\":"<<usb_closed<<",\"LastUsbError\":"<<Json(last_usb_error).dump();
-        json<<",\"RadioPid\":"<<GetCurrentProcessId()<<",\"SnapshotSequence\":"<<++snapshot_sequence<<",\"PublishedTickMs\":"<<GetTickCount64()
-            <<",\"UsbPending\":{\"InterruptIn\":"<<progress.interrupt_in<<",\"ControlOut\":"<<progress.control_out
+        json<<"\",\"UsbClosed\":"<<usb_closed<<",\"LastUsbError\":"<<Json(last_usb_error).dump();
+        XONE_AUDIO_TELEMETRY(json<<",\"PowerCommands\":"<<s.power_commands<<",\"LastPower\":\""<<s.last_power<<"\",\"UsbModeSwitchSuppressed\":"<<s.mode_suppressed;)
+        json<<",\"RadioPid\":"<<GetCurrentProcessId()<<",\"SnapshotSequence\":"<<++snapshot_sequence<<",\"PublishedTickMs\":"<<GetTickCount64();
+        XONE_AUDIO_TELEMETRY(json<<",\"UsbPending\":{\"InterruptIn\":"<<progress.interrupt_in<<",\"ControlOut\":"<<progress.control_out
             <<",\"Capture\":"<<progress.capture<<",\"Render\":"<<progress.render
             <<",\"ResponseBytes\":"<<(imported?imported->output.size()-imported->sent:0)
-            <<",\"PartialRequestBytes\":"<<(imported?imported->unread().size():0)<<'}';
-        json<<",\"RecoveryRequired\":"<<s.recovery_required<<",\"RadioAssociated\":"<<(connected && core.associated())<<",\"MailboxDroppedAudio\":"<<mailbox_dropped.load()
-            <<",\"UsbImports\":"<<s.usb_imports<<",\"AnnounceReplays\":"<<s.announce_replays<<",\"CaptureWithoutUsb\":"<<s.capture_without_usb
+            <<",\"PartialRequestBytes\":"<<(imported?imported->unread().size():0)<<'}';)
+        json<<",\"RecoveryRequired\":"<<s.recovery_required<<",\"RadioAssociated\":"<<(connected && core.associated())<<",\"UsbImports\":"<<s.usb_imports
             <<",\"Mmcss\":"<<mmcss<<",\"MmcssRequested\":"<<mmcss_requested<<",\"MmcssError\":"<<mmcss_error
-            <<",\"AudioWorker\":"<<worker.dump()
+            <<",\"AudioWorker\":"<<worker.dump()<<",\"AudioBridge\":"<<audio<<",\"AudioLayoutSupported\":"<<s.layout
+            <<",\"AudioTelemetryEnabled\":"<<bool(XONE_ENABLE_AUDIO_TELEMETRY)
+            <<",\"MalformedAudioPackets\":"<<s.malformed_audio<<",\"AudioResyncs\":"<<s.audio_resyncs;
+        XONE_AUDIO_TELEMETRY(
+        json<<",\"MailboxDroppedAudio\":"<<mailbox_dropped.load()
+            <<",\"AnnounceReplays\":"<<s.announce_replays<<",\"CaptureWithoutUsb\":"<<s.capture_without_usb
             <<",\"WorkerCpu100ns\":"<<cpu_100ns.value_or(0)<<",\"WorkerIterations\":"<<worker_iterations<<",\"MaxMailboxDelayUs\":"<<max_mailbox_delay_us<<",\"MaxRadioBatchUs\":"<<max_radio_batch_us<<",\"MaxSocketDispatchUs\":"<<max_socket_dispatch_us
             <<",\"UsbInitialization\":{\"Configurations\":"<<init.configurations<<",\"Interfaces\":"<<init.interfaces<<",\"InterruptIn\":"<<init.irq_in<<",\"InterruptOut\":"<<init.irq_out<<",\"InterruptDelivered\":"<<init.irq_delivered<<",\"Capture\":"<<init.capture<<",\"Render\":"<<init.render<<",\"GipCommands\":"<<init.commands<<'}';
-        if(!diagnostics && !state_sink){json<<'}';if(state_sink && !state_sink(json.str(),published_life!=current_life))return;if(status_writer)status_writer->publish(json.str());published_life=current_life;last_status=now;return;}
+        if(diagnostics || state_sink){
         const Json delays={{"SessionToCoreMailbox",session_to_mailbox.json()},{"CoreMailboxToDispatch",mailbox_to_dispatch.json()}};
         json<<",\"SchedulingDelays\":"<<delays.dump()
             <<",\"RenderBlockedByTx\":"<<s.render_tx_block.json().dump()<<",\"RenderWaitingForRxClock\":"<<s.render_clock_block.json().dump()
-            <<",\"RxPackets\":"<<s.rx<<",\"TxPackets\":"<<s.tx<<",\"AudioBridge\":"<<audio<<",\"AudioLayoutSupported\":"<<s.layout
+            <<",\"RxPackets\":"<<s.rx<<",\"TxPackets\":"<<s.tx
             <<",\"AudioRxPackets\":"<<s.audio_rx<<",\"AudioTxPackets\":"<<s.audio_tx<<",\"UsbAudioInCompletions\":"<<s.capture_slots<<",\"CaptureDroppedFrames\":"<<s.dropped
             <<",\"CaptureQueueHighWater\":"<<s.capture_high_water<<",\"RenderExpiredRequests\":"<<s.render_expired<<",\"CaptureConcealedFrames\":"<<s.concealed
             <<",\"RenderDroppedFrames\":"<<s.render_dropped_frames<<",\"RenderPredictedPackets\":"<<s.render_predicted<<",\"RenderRephases\":"<<s.render_rephased
@@ -189,7 +209,10 @@ struct NativeUsbOutput::Impl {
             <<",\"RenderPcmLastEnqueuedId\":"<<s.pcm_last_enqueued<<",\"RenderPcmGapFrames\":"<<s.pcm_gap_frames<<",\"RenderPcmOrderErrors\":"<<s.pcm_order_errors<<",\"RenderSendGapBuckets\":"<<Json(s.render_send_gaps).dump()
             <<",\"TimerWakes\":"<<timer_wakes<<",\"TimerLate1ms\":"<<timer_late_1ms<<",\"TimerLate8ms\":"<<timer_late_8ms<<",\"MaxTimerLatenessUs\":"<<max_timer_lateness_us
             <<",\"MaxTxCompletionDispatchUs\":"<<max_tx_completion_dispatch_us<<",\"MaxUsbReplyFlushUs\":"<<(imported?imported->max_reply_flush_us:0)
-            <<",\"StaleAudioEvents\":"<<s.stale_audio<<",\"MalformedAudioPackets\":"<<s.malformed_audio<<",\"AudioResyncs\":"<<s.audio_resyncs<<",\"UsbModeSwitchSuppressed\":"<<s.mode_suppressed<<"}";
+            <<",\"StaleAudioEvents\":"<<s.stale_audio;
+        }
+        )
+        json<<'}';
         if(state_sink && !state_sink(json.str(),published_life!=current_life))return;
         if(status_writer)status_writer->publish(json.str());published_life=current_life;last_status=now;
     }
@@ -267,29 +290,30 @@ struct NativeUsbOutput::Impl {
             std::vector<Message> events;
             events.reserve(decltype(inbox)::batch_size);
             for(;;){
-                ++worker_iterations;const auto batch_started=usbip::Core::Clock::now();
+                XONE_AUDIO_TELEMETRY(++worker_iterations;const auto batch_started=usbip::Core::Clock::now();)
                 events.clear();
-                size_t high_water;
+                XONE_AUDIO_TELEMETRY(size_t high_water;)
                 {
                     std::lock_guard lock(mutex);
                     if(stopping)break;
                     inbox.drain_into(events);
-                    mailbox_dropped=inbox.dropped_media();
-                    high_water=inbox.reliable_high_water();
+                    XONE_AUDIO_TELEMETRY(mailbox_dropped=inbox.dropped_media();high_water=inbox.reliable_high_water();)
                     if(inbox.empty())ResetEvent(wake);
                 }
-                report_mailbox_drops(high_water);
+                XONE_AUDIO_TELEMETRY(report_mailbox_drops(high_water);)
                 for(const auto &m:events){
-                    max_mailbox_delay_us=std::max(max_mailbox_delay_us,static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(usbip::Core::Clock::now()-m.arrived).count()));
+                    XONE_AUDIO_TELEMETRY(max_mailbox_delay_us=std::max(max_mailbox_delay_us,static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(usbip::Core::Clock::now()-m.arrived).count()));)
                     if(m.kind==1 || m.kind==3){std::lock_guard lock(mutex);tx.clear();}
                     if(m.kind==1 || m.kind==3)for(auto &client:clients)client->dead=true;
                     try{
                         if(m.kind==17){
                             const auto dispatch=usbip::Core::Clock::now();
+                            XONE_AUDIO_TELEMETRY(
                             session_to_mailbox.observe(m.session_routing,m.enqueued);
                             mailbox_to_dispatch.observe(m.enqueued,dispatch);
                             max_tx_completion_dispatch_us=std::max(max_tx_completion_dispatch_us,
                                 static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(dispatch-m.arrived).count()));
+                            )
                             core.complete(m.wcid,m.token,m.status,dispatch);
                         }else core.radio(m.kind,m.wcid,m.data,usbip::Core::Clock::now(),m.arrived);
                         if(m.kind==1)peer_error=false;
@@ -306,7 +330,7 @@ struct NativeUsbOutput::Impl {
                     try{parse(*imported);}catch(const usbip::Error &e){client_error(*imported,e);}
                 }
                 core.tick();service();
-                max_radio_batch_us=std::max(max_radio_batch_us,static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(usbip::Core::Clock::now()-batch_started).count()));
+                XONE_AUDIO_TELEMETRY(max_radio_batch_us=std::max(max_radio_batch_us,static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(usbip::Core::Clock::now()-batch_started).count()));)
                 auto deadline=usbip::Core::Clock::now()+std::chrono::seconds(2);if(const auto needed=core.wake_at())deadline=std::min(deadline,*needed);
                 const auto delay=std::chrono::duration_cast<std::chrono::nanoseconds>(deadline-usbip::Core::Clock::now()).count();LARGE_INTEGER due;due.QuadPart=-std::max(int64_t(1),static_cast<int64_t>(delay/100));
                 if(!SetWaitableTimer(timer,&due,0,nullptr,nullptr,FALSE))throw usbip::Error("Cannot schedule native USB timer");
@@ -323,11 +347,13 @@ struct NativeUsbOutput::Impl {
                 if(ready==WAIT_TIMEOUT)continue;
                 if(ready>=WAIT_OBJECT_0+count)throw usbip::Error("Native USB wait failed");
                 const auto index=ready-WAIT_OBJECT_0;
+                XONE_AUDIO_TELEMETRY(
                 if(index==0){
                     ++timer_wakes;const auto late=std::max(int64_t(0),std::chrono::duration_cast<std::chrono::microseconds>(usbip::Core::Clock::now()-deadline).count());
                     max_timer_lateness_us=std::max(max_timer_lateness_us,static_cast<uint64_t>(late));
                     if(late>=1000)++timer_late_1ms;if(late>=8000)++timer_late_8ms;
                 }
+                )
                 if(index==1){
                     WSANETWORKEVENTS flags{};if(WSAEnumNetworkEvents(listener,accept_event,&flags))throw usbip::Error("Native USB listener failed");
                     auto s=accept(listener,nullptr,nullptr);
@@ -335,14 +361,14 @@ struct NativeUsbOutput::Impl {
                     else if(clients.size()>=16)closesocket(s);
                     else clients.push_back(std::make_unique<Client>(s));
                 }else if(index>=2 && index+1<count){
-                    const auto dispatch_started=usbip::Core::Clock::now();
+                    XONE_AUDIO_TELEMETRY(const auto dispatch_started=usbip::Core::Clock::now();)
                     auto &c=*clients[index-2];WSANETWORKEVENTS flags{};
                     try{if(WSAEnumNetworkEvents(c.socket,c.event,&flags))throw usbip::Error("USB socket failed");
                         if(flags.lNetworkEvents&FD_READ){c.read();if(!c.dead)parse(c);}
                         if(flags.lNetworkEvents&FD_WRITE)c.write_blocked=false;
                         if(flags.lNetworkEvents&FD_CLOSE)c.dead=true;
                     }catch(const usbip::Error &e){client_error(c,e);}
-                    max_socket_dispatch_us=std::max(max_socket_dispatch_us,static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(usbip::Core::Clock::now()-dispatch_started).count()));
+                    XONE_AUDIO_TELEMETRY(max_socket_dispatch_us=std::max(max_socket_dispatch_us,static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(usbip::Core::Clock::now()-dispatch_started).count()));)
                 }
             }
         }catch(const std::exception &e){
@@ -350,7 +376,7 @@ struct NativeUsbOutput::Impl {
             if(session_wake)session_wake->notify();
             diagnostic("usb_worker_failed",{{"association",association_id},{"error",e.what()}},true);
         }
-        core.end_scheduling_observation(usbip::Core::Clock::now());
+        XONE_AUDIO_TELEMETRY(core.end_scheduling_observation(usbip::Core::Clock::now());)
         publish(false);if(scheduling)AvRevertMmThreadCharacteristics(scheduling);
     }
 };
@@ -372,19 +398,19 @@ void NativeUsbOutput::event_at(uint8_t kind,uint8_t wcid,std::span<const uint8_t
 }
 std::vector<RawGipTransmit> NativeUsbOutput::poll(){
     std::vector<RawGipTransmit> out;
-    Time polled;
+    XONE_AUDIO_TELEMETRY(Time polled;)
     {
         std::lock_guard lock(impl_->mutex);
         if(!impl_->error.empty())throw usbip::Error(impl_->error);
         if(impl_->tx.empty())return out;
         out.swap(impl_->tx);
-        polled=Time::clock::now();
+        XONE_AUDIO_TELEMETRY(polled=Time::clock::now();)
     }
-    for(auto &request:out)if(request.audio)request.session_polled=polled;
+    XONE_AUDIO_TELEMETRY(for(auto &request:out)if(request.audio)request.session_polled=polled;)
     return out;
 }
 void NativeUsbOutput::complete(uint8_t wcid,uint32_t token,int status){complete_at(wcid,token,status,{usbip::Core::Clock::now()});}
 void NativeUsbOutput::complete_at(uint8_t wcid,uint32_t token,int status,RawGipCompletionTiming timing){
-    impl_->post({17,wcid,token,status,{},timing.finished,timing.session_routing});
+    impl_->post({17,wcid,token,status,{},timing.finished XONE_AUDIO_TELEMETRY(,timing.session_routing)});
 }
 }

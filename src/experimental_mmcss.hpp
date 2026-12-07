@@ -104,13 +104,18 @@ struct MmcssRegistration {
     Json json(HANDLE thread)const{
         if(!tid)return nullptr;
         const bool requested=mode==MmcssMode::normal || mode==MmcssMode::session_high;
-        const auto cpu=thread_cpu_100ns(thread);
-        return {{"ThreadId",tid},{"RequestedMode",mmcss_mode_name(mode)},
+        (void)thread;
+        Json status={{"ThreadId",tid},{"RequestedMode",mmcss_mode_name(mode)},
             {"RequestedTask",requested?Json("Pro Audio"):Json(nullptr)},
             {"RequestedPriority",requested?Json(priority==AVRT_PRIORITY_HIGH?"HIGH":"NORMAL"):Json(nullptr)},
             {"Registered",registered},{"RegistrationError",registration_error},
             {"PrioritySet",priority_set},{"PriorityError",priority_error},{"ActiveAtStartup",active},
-            {"RollbackError",revert_error},{"Cpu100ns",cpu?Json(*cpu):Json(nullptr)}};
+            {"RollbackError",revert_error}};
+        XONE_AUDIO_TELEMETRY(
+            const auto cpu=thread_cpu_100ns(thread);
+            status["Cpu100ns"]=cpu?Json(*cpu):Json(nullptr);
+        )
+        return status;
     }
 };
 // Each worker publishes its startup result once. The existing thread owner

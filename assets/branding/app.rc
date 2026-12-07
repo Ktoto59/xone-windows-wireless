@@ -1,3 +1,36 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Build from the repository root with /i assets\branding.
 1 ICON "app.ico"
+
+#include <winver.h>
+#include "version.h"
+#ifndef XONE_BUILD_PROFILE
+#define XONE_BUILD_PROFILE "development"
+#endif
+#ifndef XONE_BUILD_COMMIT
+#define XONE_BUILD_COMMIT "development"
+#endif
+
+1 VERSIONINFO
+FILEVERSION XONE_FILE_VERSION
+PRODUCTVERSION XONE_FILE_VERSION
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "Comments", XONE_BUILD_PROFILE
+            VALUE "FileDescription", "xone Windows Wireless"
+            VALUE "FileVersion", XONE_VERSION
+            VALUE "ProductName", "xone Windows Wireless"
+            VALUE "ProductVersion", XONE_VERSION
+            VALUE "SpecialBuild", XONE_BUILD_COMMIT
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

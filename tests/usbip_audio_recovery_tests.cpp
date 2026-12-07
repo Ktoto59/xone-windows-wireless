@@ -112,14 +112,14 @@ int main(){try{
         // The write succeeded before the worker handled its callback. It must
         // remain successful even when dispatch crosses the source-age limit.
         c.complete(1,tx.token,0,now+age2024+1ms);require(c.replies().size()==1);
-        require(c.stats().render_success_after_deadline==1 && c.stats().render_expired==0 && c.stats().render_tx_expired==0 && c.stats().render_pcm_expired==0);
+        XONE_AUDIO_TELEMETRY(require(c.stats().render_success_after_deadline==1 && c.stats().render_expired==0 && c.stats().render_tx_expired==0 && c.stats().render_pcm_expired==0);)
         c.radio(4,1,mic,now+age2024+2ms);c.submit(render(901,8,2),now+age2024+2ms);tx=take(c);
         c.complete(1,tx.token,-18,now+age2024+3ms);c.replies();
-        require(c.stats().render_tx_expired==1 && c.stats().render_expired_before_tx==0 && c.stats().render_tx_failed==0);
+        XONE_AUDIO_TELEMETRY(require(c.stats().render_tx_expired==1 && c.stats().render_expired_before_tx==0 && c.stats().render_tx_failed==0);)
         c.submit(render(902,8,3),now+age2024+4ms);c.tick(now+2*age2024+4ms);c.replies();
-        require(c.stats().render_expired_before_tx==1 && c.stats().render_pcm_expired==8 && c.stats().render_tx_expired==1);
+        XONE_AUDIO_TELEMETRY(require(c.stats().render_expired_before_tx==1 && c.stats().render_pcm_expired==8 && c.stats().render_tx_expired==1);)
         c.radio(4,1,mic,now+2*age2024+5ms);c.submit(render(903,8,4),now+2*age2024+5ms);tx=take(c);
-        c.complete(1,tx.token,-19,now+2*age2024+6ms);require(c.stats().render_tx_failed==1 && c.stats().recovery_required);
+        c.complete(1,tx.token,-19,now+2*age2024+6ms);require(c.stats().recovery_required XONE_AUDIO_TELEMETRY(&& c.stats().render_tx_failed==1));
     }
     for(auto pid:{uint16_t(0x0b32),uint16_t(0x0b17)})for(auto depth:{8u,10u})for(auto pause:{3ms,5ms,8ms,10ms})blackout_render_stream(pause,depth,pid);
     blackout_render_stream(10ms,8,0x0b32,10ms);
@@ -167,7 +167,7 @@ int main(){try{
             c.tick(now+i*8ms);tx=take(c);c.complete(1,tx.token,0,now+i*8ms);c.replies();
             require(c.outbound().empty());
         }
-        require(c.stats().render_predicted==3);
+        XONE_AUDIO_TELEMETRY(require(c.stats().render_predicted==3);)
         c.submit(render(20,8,5),now+25ms);c.tick(now+32ms);require(c.outbound().empty());
         require(c.wake_at(now+32ms)>now+32ms); // No zero-delay polling after the horizon.
         c.radio(4,1,mic,now+40ms);tx=take(c);require(c.stats().max_radio_gap_us==40000);
@@ -182,7 +182,7 @@ int main(){try{
         // Both the callback and the new RX batch have been held by a worker stall.
         c.radio(4,1,mic,now+pause);c.complete(1,first.token,0,now+pause);c.replies();
         if(pause>=age2024){
-            require(c.outbound().empty() && c.stats().render_expired==2);
+            require(c.outbound().empty() XONE_AUDIO_TELEMETRY(&& c.stats().render_expired==2));
             c.submit(render(33,8,4),now+pause);auto fresh=take(c);
             const auto pcm=payload(fresh);require(pcm.front()==4 && pcm.back()==4);
             c.complete(1,fresh.token,0,now+pause);
@@ -204,18 +204,18 @@ int main(){try{
             c.radio(4,1,mic,now+i*8ms+100us);tx=take(c);
             c.complete(1,tx.token,0,now+i*8ms+100us);
         }
-        require(c.stats().render_rephased==0 && c.replies().size()==1);
+        require(c.replies().size()==1 XONE_AUDIO_TELEMETRY(&& c.stats().render_rephased==0));
     }
     {
         Core c(profile2024,true);connect(c,now);c.radio(4,1,mic,now);
         c.submit(render(40,2,1),now);require(c.replies().size()==1); // Old accepted fragment.
         c.submit(render(41,6,2),now+age2024-1ms);require(c.outbound().empty());
         c.tick(now+age2024); // Only the old two frames have expired.
-        require(c.stats().render_dropped_frames==2 && c.stats().render_expired==0);
+        XONE_AUDIO_TELEMETRY(require(c.stats().render_dropped_frames==2 && c.stats().render_expired==0);)
         require(c.replies().size()==1);
         c.radio(4,1,mic,now+age2024+1ms);c.submit(render(42,2,3),now+age2024+1ms);auto tx=take(c);
         const auto pcm=payload(tx);require(pcm[0]==2 && pcm[6*192-1]==2 && pcm[6*192]==3 && pcm.back()==3);
-        require(tx.media_deadline==now+2*age2024-1ms && c.stats().render_high_water<=32);
+        require(tx.media_deadline==now+2*age2024-1ms XONE_AUDIO_TELEMETRY(&& c.stats().render_high_water<=32));
     }
     {
         Core c(profile2024,true);connect(c,now);c.radio(4,1,mic,now);
@@ -244,7 +244,7 @@ int main(){try{
         c.submit(render(71,8,2,1),now+1ms);c.submit(render(72,8,3,1),now+1ms);
         c.complete(1,first.token,0,now+40ms);auto second=take(c);
         c.complete(1,second.token,0,now+40ms);require(c.outbound().empty());
-        c.tick(now+48ms);require(take(c).audio && c.stats().render_rephased==1);
+        c.tick(now+48ms);require(take(c).audio XONE_AUDIO_TELEMETRY(&& c.stats().render_rephased==1));
     }
     {
         Core c(profile2024,true);connect(c,now);c.radio(4,1,mic,now);
@@ -256,7 +256,7 @@ int main(){try{
         require(pcm.front()==2 && pcm.back()==2 && tail.media_deadline==now+2*age2024-4ms);
         c.complete(1,tail.token,0,now+age2024+7ms);auto done=c.replies();require(done.size()==1);
         const auto be=[&](size_t at){return uint32_t(done[0][at])<<24|uint32_t(done[0][at+1])<<16|uint32_t(done[0][at+2])<<8|done[0][at+3];};
-        require(be(24)==8*198 && c.stats().render_expired==1 && c.stats().render_dropped_frames==8);
+        require(be(24)==8*198 XONE_AUDIO_TELEMETRY(&& c.stats().render_expired==1 && c.stats().render_dropped_frames==8));
         for(size_t i=0;i<14;++i)require(static_cast<int32_t>(be(48+i*16+12))==(i<6?-18:0));
         require(c.ready() && !c.stats().recovery_required);
     }
@@ -270,7 +270,7 @@ int main(){try{
         }
         auto done=c.replies();require(done.size()==1);
         const auto be=[&](size_t at){return uint32_t(done[0][at])<<24|uint32_t(done[0][at+1])<<16|uint32_t(done[0][at+2])<<8|done[0][at+3];};
-        require(be(24)==16*198 && c.stats().render_expired==1 && c.stats().render_dropped_frames==16);
+        require(be(24)==16*198 XONE_AUDIO_TELEMETRY(&& c.stats().render_expired==1 && c.stats().render_dropped_frames==16));
         for(size_t i=0;i<32;++i)require(static_cast<int32_t>(be(48+i*16+12))==((i<8 || i>=24)?-18:0));
         require(c.ready());
     }
@@ -287,13 +287,13 @@ int main(){try{
         c.radio(4,1,mic,now+38ms,now+8ms); // 30 ms mailbox delay, not new RX.
         c.submit(render(91,8,2),now+39ms);tx=take(c);c.complete(1,tx.token,0,now+39ms);c.replies();
         c.submit(render(92,8,3),now+47ms);require(c.outbound().empty());
-        c.radio(4,1,mic,now+47ms,now+8ms);require(c.stats().stale_audio==1 && c.outbound().empty());
+        c.radio(4,1,mic,now+47ms,now+8ms);require(c.outbound().empty() XONE_AUDIO_TELEMETRY(&& c.stats().stale_audio==1));
         c.radio(4,1,mic,now+48ms,now+48ms);require(take(c).audio);
     }
     {
         Core c(profile2024,true);connect(c,now);c.radio(4,1,mic,now);
         c.submit(render(92,32,4),now);auto tx=take(c);c.complete(1,tx.token,0,now+1ms);
-        c.tick(now+age2024);auto done=c.replies();require(done.size()==1 && c.stats().audio_tx==1);
+        c.tick(now+age2024);auto done=c.replies();require(done.size()==1 XONE_AUDIO_TELEMETRY(&& c.stats().audio_tx==1));
         const auto be=[&](size_t at){return uint32_t(done[0][at])<<24|uint32_t(done[0][at+1])<<16|uint32_t(done[0][at+2])<<8|done[0][at+3];};
         require(be(24)==8*198 && be(36)==24);
         for(size_t i=0;i<32;++i)require(static_cast<int32_t>(be(48+i*16+12))==(i<8?0:-18));
@@ -332,11 +332,13 @@ int main(){try{
             for(auto &tx:c.outbound())c.complete(1,tx.token,0,now+at);
             c.replies();
         }
+        XONE_AUDIO_TELEMETRY(
         const auto sent=static_cast<int64_t>(c.stats().audio_tx),received=static_cast<int64_t>(c.stats().audio_rx);
         // A faster receiver may legitimately run out of USB input. A slower
         // receiver must not accumulate the old 62 extra packets over 80 s.
         if(rx_period>8000us)require(sent-received<=3 && received-sent<=3);
-        require(sent<=received+3 && c.ready() && c.stats().render_high_water<=32);
+        require(sent<=received+3 && c.ready() XONE_AUDIO_TELEMETRY(&& c.stats().render_high_water<=32));
+        )
     }
     std::cout<<"PASS: burst jitter, queued render, scheduler jitter, clock drift, bounded prediction, 10/20/40/80/250/500 ms stalls, no catch-up bursts, per-frame expiry, unlink ownership and transport recovery\n";
     return 0;

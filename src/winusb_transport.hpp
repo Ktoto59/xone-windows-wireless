@@ -38,7 +38,8 @@ class WinUsbTransport {
     std::mutex timeout_mutex_;
     std::timed_mutex write_mutex_;
     UsbOperation write_operation_;
-    std::atomic_uint64_t max_write_lock_us_{},write_drain_errors_{};
+    XONE_AUDIO_TELEMETRY(std::atomic_uint64_t max_write_lock_us_{};)
+    std::atomic_uint64_t write_drain_errors_{};
     struct RxApi {
         HANDLE file;
         WINUSB_INTERFACE_HANDLE usb;
@@ -60,7 +61,7 @@ public:
     UsbRxPool<RxApi> rx_pool(uint8_t pipe,unsigned depth,UsbRxStats &stats,std::stop_token stop){
         return {{file_,usb_,pipe},depth,stats,stop};
     }
-    uint64_t max_write_lock_us()const noexcept{return max_write_lock_us_.load(std::memory_order_relaxed);}
+    XONE_AUDIO_TELEMETRY(uint64_t max_write_lock_us()const noexcept{return max_write_lock_us_.load(std::memory_order_relaxed);})
     uint64_t write_drain_errors()const noexcept{return write_drain_errors_.load(std::memory_order_relaxed);}
     UsbTransmitResult write_async(std::span<const uint8_t> packet,std::stop_token stop,std::chrono::steady_clock::time_point deadline);
     bool prepare_idle_power(const DeviceInfo &device);

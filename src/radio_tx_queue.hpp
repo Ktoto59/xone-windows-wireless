@@ -22,7 +22,7 @@ class RadioTxQueue {
 public:
     using Clock=std::chrono::steady_clock;
     using Sender=std::function<UsbTransmitResult(std::span<const uint8_t>,std::stop_token,Clock::time_point)>;
-    struct Work {uint8_t wcid;uint32_t token;uint64_t epoch;bool audio;Clock::time_point deadline;std::vector<Bytes> packets;Clock::time_point queued=Clock::now();std::stop_token cancellation;Clock::time_point scheduled_at{};AudioTraceContext trace;Clock::time_point enqueued{};};
+    struct Work {uint8_t wcid;uint32_t token;uint64_t epoch;bool audio;Clock::time_point deadline;std::vector<Bytes> packets;Clock::time_point queued=XONE_ENABLE_AUDIO_TELEMETRY?Clock::now():Clock::time_point{};std::stop_token cancellation;Clock::time_point scheduled_at{};AudioTraceContext trace;Clock::time_point enqueued{};};
     struct Result {uint8_t wcid;uint32_t token;uint64_t epoch;bool audio;int status;uint64_t packets=0,over_8ms=0;int64_t last_us=0,max_us=0,queue_us=0,start_lateness_us=0;uint32_t native_error=0,transferred=0;Clock::time_point finished{},started{},usb_result{};Clock::time_point enqueued{};};
 private:
     static constexpr size_t control_limit=256,media_limit=64;
@@ -33,8 +33,10 @@ private:
     PublishedMmcss mmcss_;
     std::jthread worker_;
     AudioTraceWriter trace_writer_;
-    std::array<Clock::time_point,16> trace_last_start_{};
-    std::array<uint64_t,16> trace_last_stream_{};
+    XONE_AUDIO_TELEMETRY(
+        std::array<Clock::time_point,16> trace_last_start_{};
+        std::array<uint64_t,16> trace_last_stream_{};
+    )
     static Result result(const Work &w,int status){auto r=Result{w.wcid,w.token,w.epoch,w.audio,status};r.finished=Clock::now();return r;}
     void run(){
         const ScopedExperimentalMmcss<> scheduling(MmcssRole::media_tx);
@@ -46,14 +48,17 @@ private:
                 auto &queue=control_.empty()?media_:control_;work=std::move(queue.front());queue.pop_front();
                 active_wcid_=work.wcid;active_epoch_=work.epoch;active_stop_=std::stop_source{};active=active_stop_;stop=active.get_token();}
             auto completed=result(work,0);
+            XONE_AUDIO_TELEMETRY(
             completed.enqueued=work.enqueued;
             completed.queue_us=std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-work.queued).count();
+            )
             try{
                 AudioUsbTraceScope usb_trace(trace_writer_,work.trace,work.token,work.queued,work.scheduled_at,work.deadline);
                 std::stop_callback cancelled(work.cancellation,[active]()mutable{active.request_stop();});
                 for(const auto &packet:work.packets){
                     if(stop.stop_requested()){completed.status=-19;break;}
                     if(work.audio && Clock::now()>work.deadline){completed.status=-18;break;}
+                    XONE_AUDIO_TELEMETRY(
                     const auto before=Clock::now();
                     if(trace_writer_.enabled() && work.audio && work.trace.stream){
                         AudioTraceEvent e;e.at_ns=audio_trace_ns(before);e.kind=static_cast<uint64_t>(AudioEvent::tx_start);e.token=work.token;
@@ -64,20 +69,25 @@ private:
                     }
                     if(completed.started==Clock::time_point{})completed.started=before;
                     if(work.audio && work.scheduled_at!=Clock::time_point{})completed.start_lateness_us=std::max(int64_t(0),std::chrono::duration_cast<std::chrono::microseconds>(before-work.scheduled_at).count());
+                    )
                     const auto sent=sender_(packet,stop,work.audio?work.deadline:Clock::time_point::max());
-                    completed.usb_result=Clock::now();
+                    XONE_AUDIO_TELEMETRY(completed.usb_result=Clock::now();)
                     completed.status=sent.status;completed.native_error=sent.native_error;completed.transferred=sent.transferred;
+                    XONE_AUDIO_TELEMETRY(
                     completed.last_us=std::chrono::duration_cast<std::chrono::microseconds>(completed.usb_result-before).count();
                     completed.max_us=std::max(completed.max_us,completed.last_us);
+                    )
                     if(completed.status)break;
-                    ++completed.packets;if(completed.last_us>8000)++completed.over_8ms;
+                    XONE_AUDIO_TELEMETRY(++completed.packets;if(completed.last_us>8000)++completed.over_8ms;)
                 }
             }catch(...){completed.status=-19;}
             completed.finished=Clock::now();
+            XONE_AUDIO_TELEMETRY(
             if(trace_writer_.enabled() && work.audio && work.trace.stream){AudioTraceEvent e;e.at_ns=audio_trace_ns(completed.finished);e.kind=static_cast<uint64_t>(AudioEvent::usb_result);
                 e.token=work.token;e.time_a=audio_trace_ns(completed.started);e.time_b=audio_trace_ns(work.deadline);
                 e.status=completed.status;e.error=completed.native_error;e.transferred=completed.transferred;e.count=completed.packets;
                 e.value_a=completed.queue_us;trace_writer_.emit(e,work.trace);}
+            )
             bool notify;
             {std::lock_guard lock(mutex_);active_wcid_=0;notify=done_.empty();done_.push_back(std::move(completed));}
             if(notify && session_wake_)session_wake_->notify();
@@ -93,18 +103,21 @@ public:
     MmcssRegistration mmcss_registration()const noexcept{return mmcss_.read();}
     HANDLE worker_handle()noexcept{return worker_.joinable()?worker_.native_handle():nullptr;}
     bool push(Work work,AudioTraceWriter *observer=nullptr,Clock::time_point *enqueued=nullptr){
+        (void)observer;(void)enqueued;
         if(!work.wcid || work.wcid>16 || work.packets.empty() || work.packets.size()>8 || std::any_of(work.packets.begin(),work.packets.end(),[](const auto &p){return p.empty() || p.size()>4096;}))throw std::invalid_argument("Invalid radio work");
         std::lock_guard lock(mutex_);
         if(closing_)return false;
         if(work.audio){
             if(medias_>=media_limit || std::count_if(media_.begin(),media_.end(),[&](const auto &w){return w.wcid==work.wcid;})>=4)return false;
             media_.push_back(std::move(work));++medias_;
+            XONE_AUDIO_TELEMETRY(
             // Commit the timestamp at the insertion boundary, before the worker can pop it.
             media_.back().enqueued=Clock::now();
             if(enqueued)*enqueued=media_.back().enqueued;
             if(observer && observer->enabled() && media_.back().trace.stream){const auto &queued=media_.back();AudioTraceEvent e;
                 e.at_ns=audio_trace_ns(Clock::now());e.kind=uint64_t(AudioEvent::tx_enqueued);e.token=queued.token;e.depth=media_.size();
                 e.time_a=audio_trace_ns(queued.queued);e.time_b=audio_trace_ns(queued.deadline);e.value_a=audio_trace_ns(queued.scheduled_at);observer->emit(e,queued.trace);}
+            )
         }else{if(controls_>=control_limit)throw std::overflow_error("Reliable radio TX queue overflow");control_.push_back(std::move(work));++controls_;}
         wake_.notify_one();return true;
     }
@@ -114,7 +127,8 @@ public:
         std::lock_guard lock(mutex_);
         if(done_.empty())return;
         result.swap(done_);
-        if(polled)*polled=Clock::now();
+        (void)polled;
+        XONE_AUDIO_TELEMETRY(if(polled)*polled=Clock::now();)
         for(const auto &r:result)if(r.audio)--medias_;else --controls_;
     }
     std::vector<Result> poll(){

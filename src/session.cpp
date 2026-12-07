@@ -224,20 +224,26 @@ struct Session::Client {
             if(samples.empty()){samples.resize(audio->output().interval_bytes);++audio_silence;}else ++audio_playback;
             GipPacket pcm{0x60,static_cast<uint8_t>(32|id),audio_sequence++,0,std::move(samples)};
             if(!audio_sequence)audio_sequence=1;
+            XONE_AUDIO_TELEMETRY(
             const auto sent_at=std::chrono::steady_clock::now();
             if(audio_sent_at!=std::chrono::steady_clock::time_point{}){
                 const auto interval=std::chrono::duration_cast<std::chrono::microseconds>(sent_at-audio_sent_at).count();
                 audio_interval_min=std::min(audio_interval_min,interval);audio_interval_max=std::max(audio_interval_max,interval);
             }
             if(sent_at-audio_last>std::chrono::milliseconds(2))++audio_late;
-            audio_sent_at=sent_at;radio.transmit(pcm,true);++audio_tx;
-            audio_write_max=std::max(audio_write_max,std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-sent_at).count());
+            audio_sent_at=sent_at;
+            )
+            radio.transmit(pcm,true);
+            XONE_AUDIO_TELEMETRY(++audio_tx;)
+            XONE_AUDIO_TELEMETRY(audio_write_max=std::max(audio_write_max,std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-sent_at).count());)
             audio_last+=std::chrono::milliseconds(8);
-            if(now-audio_last>std::chrono::milliseconds(16)){audio_last=now+std::chrono::milliseconds(8);++audio_resets;}
+            if(now-audio_last>std::chrono::milliseconds(16)){audio_last=now+std::chrono::milliseconds(8);XONE_AUDIO_TELEMETRY(++audio_resets;)}
+            XONE_AUDIO_TELEMETRY(
             if(audio_tx%125==0){
                 std::cout<<"AUDIO TIMING WCID="<<unsigned(radio.wcid)<<" tx="<<audio_tx<<" interval_min_us="<<audio_interval_min<<" interval_max_us="<<audio_interval_max<<" write_max_us="<<audio_write_max<<" late="<<audio_late<<" clock_resets="<<audio_resets<<" silence="<<audio_silence<<'\n';
                 audio_interval_min=INT64_MAX;audio_interval_max=0;audio_write_max=0;
             }
+            )
         }
     };
     std::array<std::unique_ptr<Logical>,16> logical;
@@ -247,11 +253,13 @@ struct Session::Client {
     Bytes prepare(const GipPacket &p,bool audio=false)const{return wlan_packet(wcid,address,owner.mt_.address,encrypted,encode_gip(p),audio);}
     void transmit(const GipPacket &p,bool audio=false) {
         const auto packet=prepare(p,audio);
-        const auto started=std::chrono::steady_clock::now();
+        XONE_AUDIO_TELEMETRY(const auto started=std::chrono::steady_clock::now();)
         owner.check(usb_bulk_msg(owner.mt_.udev,4,const_cast<uint8_t *>(packet.data()),static_cast<int>(packet.size()),nullptr,1000),"GIP transmit");
+        XONE_AUDIO_TELEMETRY(
         usb_tx.last_us=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-started).count();
         ++usb_tx.packets;if(usb_tx.last_us>8000)++usb_tx.over_8ms;
         usb_tx.max_us=std::max(usb_tx.max_us,usb_tx.last_us);
+        )
     }
     void receive(const GipPacket &p) { const auto id=p.options&15; if(!logical[id]) logical[id]=std::make_unique<Logical>(*this,static_cast<uint8_t>(id)); logical[id]->link.receive(p); }
 };
@@ -374,17 +382,25 @@ void Session::process(const RadioEvent &e) {
     default: break;
     }
 }
+#if XONE_ENABLE_AUDIO_TELEMETRY
 Json Session::scheduling_delays()const{
     return {{"CoreToSession",core_to_session_.json()},{"SessionToTxQueue",session_to_tx_.json()},
         {"TxQueueToStart",tx_queue_to_start_.json()},{"TxOperation",tx_operation_.json()},
         {"TxResultToSession",tx_result_to_session_.json()}};
 }
+#endif
 void Session::tick(std::chrono::steady_clock::time_point now,bool periodic) {
+#if XONE_ENABLE_AUDIO_TELEMETRY
     RadioTxQueue::Clock::time_point polled{};
     if(tx_queue_)tx_queue_->poll_into(tx_results_,&polled);
+#else
+    if(tx_queue_)tx_queue_->poll_into(tx_results_);
+#endif
     for(const auto &result:tx_results_){
         if(!result.wcid || result.wcid>16 || !clients_[result.wcid-1] || clients_[result.wcid-1]->tx_epoch!=result.epoch)continue;
-        auto &stats=clients_[result.wcid-1]->usb_tx;stats.packets+=result.packets;stats.over_8ms+=result.over_8ms;
+        auto &stats=clients_[result.wcid-1]->usb_tx;
+        XONE_AUDIO_TELEMETRY(
+        stats.packets+=result.packets;stats.over_8ms+=result.over_8ms;
         stats.last_us=result.last_us;stats.max_us=std::max(stats.max_us,result.max_us);
         stats.max_queue_us=std::max(stats.max_queue_us,result.queue_us);
         stats.max_start_lateness_us=std::max(stats.max_start_lateness_us,result.start_lateness_us);
@@ -403,10 +419,16 @@ void Session::tick(std::chrono::steady_clock::time_point now,bool periodic) {
                 }stats.last_audio_started=result.started;
             }
         }else stats.control_packets+=result.packets;
+        )
         if(result.status==-18)++stats.expired;else if(result.status)++stats.failed;
         if(result.status && result.status!=-18){stats.last_error_status=result.status;stats.last_native_error=result.native_error;stats.last_error_bytes=result.transferred;}
-        if(raw_output_)raw_output_->complete_at(result.wcid,result.token,result.status,{result.finished,
-            result.audio && result.usb_result!=RadioTxQueue::Clock::time_point{}?RadioTxQueue::Clock::now():RadioTxQueue::Clock::time_point{}});
+        if(raw_output_){
+            RawGipCompletionTiming timing{result.finished};
+            XONE_AUDIO_TELEMETRY(
+                if(result.audio && result.usb_result!=RadioTxQueue::Clock::time_point{})timing.session_routing=RadioTxQueue::Clock::now();
+            )
+            raw_output_->complete_at(result.wcid,result.token,result.status,timing);
+        }
     }
     auto requests=raw_output_?raw_output_->poll():std::vector<RawGipTransmit>{};
     if(raw_output_)for(auto &fault:raw_output_->faults()){
@@ -423,7 +445,7 @@ void Session::tick(std::chrono::steady_clock::time_point now,bool periodic) {
     }
     prioritize_control(requests);
     for(const auto &request:requests){
-        if(request.audio)core_to_session_.observe(request.core_enqueued,request.session_polled);
+        XONE_AUDIO_TELEMETRY(if(request.audio)core_to_session_.observe(request.core_enqueued,request.session_polled);)
         auto rejected=[&](int status,AudioReason reason){
             if(audio_trace_.enabled() && request.audio && request.trace.stream){AudioTraceEvent e;e.at_ns=audio_trace_ns(std::chrono::steady_clock::now());e.kind=static_cast<uint64_t>(AudioEvent::drop);
                 e.reason=static_cast<uint64_t>(reason);e.token=request.token;e.status=status;audio_trace_.emit(e,request.trace);}
@@ -450,11 +472,17 @@ void Session::tick(std::chrono::steady_clock::time_point now,bool periodic) {
             work.trace=request.trace;
             work.packets.reserve(packets.size());
             for(const auto &p:packets)work.packets.push_back(client.prepare(p,request.audio));
+#if XONE_ENABLE_AUDIO_TELEMETRY
             RadioTxQueue::Clock::time_point enqueued{};
-            if(!tx_queue_->push(std::move(work),&audio_trace_,request.audio?&enqueued:nullptr)){
-                if(request.audio)++tx_media_drops_;
+            const bool queued=tx_queue_->push(std::move(work),&audio_trace_,request.audio?&enqueued:nullptr);
+            if(queued && request.audio)session_to_tx_.observe(request.session_polled,enqueued);
+#else
+            const bool queued=tx_queue_->push(std::move(work));
+#endif
+            if(!queued){
+                XONE_AUDIO_TELEMETRY(if(request.audio)++tx_media_drops_;)
                 rejected(request.audio?-18:-19,AudioReason::queue_full);
-            }else if(request.audio)session_to_tx_.observe(request.session_polled,enqueued);
+            }
         }else{
             for(const auto &p:packets)clients_[request.wcid-1]->transmit(p,request.audio);
             raw_output_->complete(request.wcid,request.token,0);

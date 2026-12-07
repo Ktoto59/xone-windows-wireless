@@ -184,5 +184,7 @@ void upstream_order(){
     }audio_trace_layout=nullptr;
 #endif
 }
-int main(){try{rings();production();early_rejection();order_analysis();upstream_order();cost();std::cout<<"PASS: wrap, concurrent atomic snapshot, missing/duplicate/reordered IDs, expiry, pre-admission loss, unchanged PCM/replies/schedules with trace off/on\n";return 0;}
+int main(int argc,char **argv){try{
+    if(argc==2 && std::string_view(argv[1])=="--signature"){production();return 0;}
+    rings();production();early_rejection();order_analysis();upstream_order();cost();std::cout<<"PASS: wrap, concurrent atomic snapshot, missing/duplicate/reordered IDs, expiry, pre-admission loss, unchanged PCM/replies/schedules with trace off/on\n";return 0;}
 catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
