@@ -52,13 +52,13 @@ int main(){try{
         const auto &block=held.stats().render_tx_block;
         require(block.delay.count==1 && block.completed==1 && block.delay.max_us==9000 &&
             block.total_us==9000 && block.delay.over[3]==1 && block.delay.over[4]==0);
-        active=held.outbound();require(active.size()==1);
         )
+        active=held.outbound();require(active.size()==1);
         const auto next=deadline+9ms+held.render_period();
         held.submit(iso_request(68,false),next-1ms);
         Request unlink_active;unlink_active.command=2;unlink_active.seq=64;unlink_active.unlink_target=63;
         held.submit(unlink_active,next+2ms);held.complete(1,active[0].token,0,next+3ms);
-        require(block.delay.count==2 && block.cancelled==1 && block.total_us==11000);
+        XONE_AUDIO_TELEMETRY(require(block.delay.count==2 && block.cancelled==1 && block.total_us==11000);)
     }
     {
         // A non-head URB's placeholder deadline cannot be processed by tick.

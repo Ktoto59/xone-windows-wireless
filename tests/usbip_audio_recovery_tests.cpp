@@ -92,13 +92,13 @@ void blackout_render_stream(std::chrono::milliseconds pause,unsigned depth,uint1
             tx=packet;completion=at+100us+(at>=1s && at<22s?tx_delay:0ms);
         }
     }
-    const auto &s=c.stats();
-    std::cout<<"blackout_ms="<<pause.count()<<" depth="<<depth<<" pid="<<pid<<" tx_delay_ms="<<tx_delay.count()<<" uneven="<<uneven<<" expired="<<s.render_expired<<" dropped="<<s.render_dropped_frames<<" rephase="<<s.render_rephased<<" sends="<<sends<<" max_age_us="<<max_age/1us<<" recovery_phase_us="<<max_phase/1us<<'\n';
-    require(c.ready() && s.render_high_water<=32 && max_age<age && s.max_render_pcm_age_us==static_cast<uint64_t>(max_age/1us));
-    if(pause<=5ms && tx_delay==0ms)require(s.render_expired==0 && s.render_dropped_frames==0);
+    XONE_AUDIO_TELEMETRY(const auto &s=c.stats();)
+    std::cout<<"blackout_ms="<<pause.count()<<" depth="<<depth<<" pid="<<pid<<" tx_delay_ms="<<tx_delay.count()<<" uneven="<<uneven XONE_AUDIO_TELEMETRY(<<" expired="<<s.render_expired<<" dropped="<<s.render_dropped_frames<<" rephase="<<s.render_rephased)<<" sends="<<sends<<" max_age_us="<<max_age/1us<<" recovery_phase_us="<<max_phase/1us<<'\n';
+    require(c.ready() && max_age<age XONE_AUDIO_TELEMETRY(&& s.render_high_water<=32 && s.max_render_pcm_age_us==static_cast<uint64_t>(max_age/1us)));
+    XONE_AUDIO_TELEMETRY(if(pause<=5ms && tx_delay==0ms)require(s.render_expired==0 && s.render_dropped_frames==0);)
     require(max_phase-min_phase<=10us); // Stable phase after dispatch recovers.
     if(tx_delay==0ms)require(sends>=7460); // At most bounded missed slots per blackout.
-    if(tx_delay==0ms)require(s.max_render_lateness_us<=10000);
+    XONE_AUDIO_TELEMETRY(if(tx_delay==0ms)require(s.max_render_lateness_us<=10000);)
 }
 }
 int main(){try{
@@ -128,25 +128,25 @@ int main(){try{
     const std::vector<std::vector<std::chrono::nanoseconds>> burst_patterns{{12ms,1ms,11ms},{7ms,1ms,12ms,12ms},{16ms,0ms},{8ms}};
     for(const auto &gaps:burst_patterns){
         const auto s=bursty_render_stream(gaps);
-        require(s.render_expired==0 && s.render_dropped_frames==0 && s.audio_tx>=3740 && s.audio_tx<=3760);
-        require(!s.recovery_required && s.generation==1 && s.render_high_water<=32);
+        XONE_AUDIO_TELEMETRY(require(s.render_expired==0 && s.render_dropped_frames==0 && s.audio_tx>=3740 && s.audio_tx<=3760);)
+        require(!s.recovery_required && s.generation==1 XONE_AUDIO_TELEMETRY(&& s.render_high_water<=32));
     }
     {
         const std::array<std::chrono::nanoseconds,1> gaps{16ms};
         const auto s=bursty_render_stream(gaps,2);
-        require(s.render_expired==0 && s.render_dropped_frames==0 && s.audio_tx>=3740 && s.audio_tx<=3760 && !s.recovery_required);
+        require(!s.recovery_required XONE_AUDIO_TELEMETRY(&& s.render_expired==0 && s.render_dropped_frames==0 && s.audio_tx>=3740 && s.audio_tx<=3760));
     }
     for(auto depth:{8u,10u})for(auto jitter:{500us,1000us,2000us,3000us,5000us,8000us,10000us})for(auto completion:{50us,100us,400us}){
         const std::array<std::chrono::nanoseconds,1> gaps{8ms};
         const auto s=bursty_render_stream(gaps,1,jitter,completion,depth);
-        require(s.render_expired==0 && s.render_dropped_frames==0 && s.audio_tx>=3740 && s.audio_tx<=3760);
-        require(!s.recovery_required && s.render_high_water<=32 && s.render_pending_high_water==depth);
+        XONE_AUDIO_TELEMETRY(require(s.render_expired==0 && s.render_dropped_frames==0 && s.audio_tx>=3740 && s.audio_tx<=3760);)
+        require(!s.recovery_required XONE_AUDIO_TELEMETRY(&& s.render_high_water<=32 && s.render_pending_high_water==depth));
     }
     for(auto depth:{8u,10u})for(auto actual:{7950us,8050us}){
         const std::array<std::chrono::nanoseconds,1> gaps{actual};
         const auto s=bursty_render_stream(gaps,1,0us,100us,depth);
-        require(s.render_expired==0 && s.render_dropped_frames==0 && !s.recovery_required);
-        const auto lead=static_cast<int64_t>(s.audio_tx)-static_cast<int64_t>(s.audio_rx);require(lead>=-3 && lead<=3);
+        require(!s.recovery_required XONE_AUDIO_TELEMETRY(&& s.render_expired==0 && s.render_dropped_frames==0));
+        XONE_AUDIO_TELEMETRY(const auto lead=static_cast<int64_t>(s.audio_tx)-static_cast<int64_t>(s.audio_rx);require(lead>=-3 && lead<=3);)
     }
     for(auto actual:{7950us,8000us,8050us}){
         RadioRenderTiming timing;auto arrived=now;timing.observe(arrived,1);
@@ -170,7 +170,7 @@ int main(){try{
         XONE_AUDIO_TELEMETRY(require(c.stats().render_predicted==3);)
         c.submit(render(20,8,5),now+25ms);c.tick(now+32ms);require(c.outbound().empty());
         require(c.wake_at(now+32ms)>now+32ms); // No zero-delay polling after the horizon.
-        c.radio(4,1,mic,now+40ms);tx=take(c);require(c.stats().max_radio_gap_us==40000);
+        c.radio(4,1,mic,now+40ms);tx=take(c);XONE_AUDIO_TELEMETRY(require(c.stats().max_radio_gap_us==40000);)
         c.complete(1,tx.token,0,now+40ms);require(c.ready() && !c.stats().recovery_required);
     }
     // Virtual-time fault injection; no sleeps, real adapter, drivers or files.
@@ -337,8 +337,9 @@ int main(){try{
         // A faster receiver may legitimately run out of USB input. A slower
         // receiver must not accumulate the old 62 extra packets over 80 s.
         if(rx_period>8000us)require(sent-received<=3 && received-sent<=3);
-        require(sent<=received+3 && c.ready() XONE_AUDIO_TELEMETRY(&& c.stats().render_high_water<=32));
+        require(sent<=received+3 && c.stats().render_high_water<=32);
         )
+        require(c.ready());
     }
     std::cout<<"PASS: burst jitter, queued render, scheduler jitter, clock drift, bounded prediction, 10/20/40/80/250/500 ms stalls, no catch-up bursts, per-frame expiry, unlink ownership and transport recovery\n";
     return 0;
