@@ -83,7 +83,7 @@ void blackout_render_stream(std::chrono::milliseconds pause,unsigned depth,uint1
         const auto out=c.outbound();require(out.size()<=1);
         for(const auto &packet:out){
             require(completion==120s && at>last_sent && packet.media_deadline>start+at);
-            require(packet.scheduled_at<=start+at && packet.scheduled_at>=start);
+            XONE_AUDIO_TELEMETRY(require(packet.scheduled_at<=start+at && packet.scheduled_at>=start);)
             while(!recent_sends.empty() && at-recent_sends.front()>=8ms)recent_sends.pop_front();recent_sends.push_back(at);require(recent_sends.size()<=2);
             const auto pcm=payload(packet);uint32_t id=0;for(unsigned b=0;b<4;++b)id|=uint32_t(pcm[b])<<(8*b);
             require(id>last_id);last_id=id;max_age=std::max(max_age,std::chrono::duration_cast<std::chrono::nanoseconds>(start+at-submitted.at(id)));

@@ -428,7 +428,9 @@ void Core::pump(Clock::time_point now){
         // a burst when asynchronous completions arrive at the same timestamp.
         const auto period=render_period();
         XONE_AUDIO_TELEMETRY(const bool clock_resumed=end_clock_block(now);)
+#if XONE_ENABLE_AUDIO_TELEMETRY || !defined(XONE_DISABLE_AUDIO_TRACE)
         const auto scheduled_at=render_deadline_==Clock::time_point{}?now:render_deadline_;
+#endif
         XONE_AUDIO_TELEMETRY(
         if(render_deadline_!=Clock::time_point{} && now>render_deadline_)
             stats_.max_render_lateness_us=std::max(stats_.max_render_lateness_us,static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(now-render_deadline_).count()));
@@ -444,7 +446,11 @@ void Core::pump(Clock::time_point now){
         auto media_deadline=p.media_deadline;
         std::optional<AudioTraceEvent> trace_send;
         if(trace_.enabled()){trace_send.emplace();trace_send->at_ns=audio_trace_ns(now);trace_send->kind=static_cast<uint64_t>(AudioEvent::send);trace_send->urb=*seq;trace_send->count=8;
-            trace_send->depth=render_wait_.size();trace_send->time_a=audio_trace_ns(scheduled_at);trace_send->value_b=audio_trace_ns(now)-audio_trace_ns(p.media_deadline-connector_.render_age);}
+            trace_send->depth=render_wait_.size();
+#ifndef XONE_DISABLE_AUDIO_TRACE
+            trace_send->time_a=audio_trace_ns(scheduled_at);
+#endif
+            trace_send->value_b=audio_trace_ns(now)-audio_trace_ns(p.media_deadline-connector_.render_age);}
         p.sending_slots=0;p.sending_frames.fill(0);
         for(unsigned i=0;i<8;++i){const auto &frame=pcm_[i];if(frame.owner==*seq){p.sending_slots|=uint32_t(1)<<frame.slot;++p.sending_frames[frame.slot];}media_deadline=std::min(media_deadline,frame.expires);wire.insert(wire.end(),frame.data.begin(),frame.data.end());
         XONE_AUDIO_TELEMETRY(
@@ -475,7 +481,9 @@ void Core::pump(Clock::time_point now){
             trace_send->value_a=audio_trace_ns(now)-audio_trace_ns(media_deadline-connector_.render_age);trace_.emit(*trace_send,trace_context());outbound_.back().trace=trace_context();}
         // The oldest constituent frame bounds this physical send only. Keep
         // the request's own deadline for its remaining, possibly fresher PCM.
-        outbound_.back().media_deadline=media_deadline;outbound_.back().scheduled_at=scheduled_at;break;
+        outbound_.back().media_deadline=media_deadline;
+        XONE_AUDIO_TELEMETRY(outbound_.back().scheduled_at=scheduled_at;)
+        break;
     }
     XONE_AUDIO_TELEMETRY(if(render_wait_.empty())end_clock_block(now);)
 }

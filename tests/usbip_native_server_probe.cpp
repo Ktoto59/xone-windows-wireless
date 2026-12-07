@@ -25,8 +25,7 @@ int main(int argc,char **argv){
                 try{
                     for(const auto &tx:server.poll()){
                         const auto result=xone::RawGipOutput::Time::clock::now();
-                        server.complete_at(tx.wcid,tx.token,next_status.exchange(0),{result,
-                            tx.audio?result:xone::RawGipOutput::Time{}});
+                        server.complete_at(tx.wcid,tx.token,next_status.exchange(0),{result XONE_AUDIO_TELEMETRY(,tx.audio?result:xone::RawGipOutput::Time{})});
                     }
                 }
                 catch(const std::exception &e){std::cerr<<e.what()<<'\n';return;}

@@ -468,7 +468,7 @@ void Session::tick(std::chrono::steady_clock::time_point now,bool periodic) {
         if(tx_queue_){
             auto &client=*clients_[request.wcid-1];RadioTxQueue::Work work{request.wcid,request.token,client.tx_epoch,request.audio,request.media_deadline,{}};
             work.cancellation=request.cancellation;
-            work.scheduled_at=request.scheduled_at;
+            XONE_AUDIO_TELEMETRY(work.scheduled_at=request.scheduled_at;)
             work.trace=request.trace;
             work.packets.reserve(packets.size());
             for(const auto &p:packets)work.packets.push_back(client.prepare(p,request.audio));

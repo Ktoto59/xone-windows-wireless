@@ -22,8 +22,20 @@ class RadioTxQueue {
 public:
     using Clock=std::chrono::steady_clock;
     using Sender=std::function<UsbTransmitResult(std::span<const uint8_t>,std::stop_token,Clock::time_point)>;
-    struct Work {uint8_t wcid;uint32_t token;uint64_t epoch;bool audio;Clock::time_point deadline;std::vector<Bytes> packets;Clock::time_point queued=XONE_ENABLE_AUDIO_TELEMETRY?Clock::now():Clock::time_point{};std::stop_token cancellation;Clock::time_point scheduled_at{};AudioTraceContext trace;Clock::time_point enqueued{};};
-    struct Result {uint8_t wcid;uint32_t token;uint64_t epoch;bool audio;int status;uint64_t packets=0,over_8ms=0;int64_t last_us=0,max_us=0,queue_us=0,start_lateness_us=0;uint32_t native_error=0,transferred=0;Clock::time_point finished{},started{},usb_result{};Clock::time_point enqueued{};};
+    struct Work {
+        uint8_t wcid;uint32_t token;uint64_t epoch;bool audio;
+        Clock::time_point deadline;std::vector<Bytes> packets;std::stop_token cancellation;AudioTraceContext trace;
+        XONE_AUDIO_TELEMETRY(Clock::time_point queued=Clock::now(),scheduled_at{},enqueued{};)
+    };
+    struct Result {
+        uint8_t wcid;uint32_t token;uint64_t epoch;bool audio;int status;
+        uint32_t native_error=0,transferred=0;Clock::time_point finished{};
+        XONE_AUDIO_TELEMETRY(
+            uint64_t packets=0,over_8ms=0;
+            int64_t last_us=0,max_us=0,queue_us=0,start_lateness_us=0;
+            Clock::time_point started{},usb_result{},enqueued{};
+        )
+    };
 private:
     static constexpr size_t control_limit=256,media_limit=64;
     Sender sender_;SessionWake *session_wake_;std::mutex mutex_;std::condition_variable wake_;
@@ -32,8 +44,8 @@ private:
     uint8_t active_wcid_=0;uint64_t active_epoch_=0;std::stop_source active_stop_;
     PublishedMmcss mmcss_;
     std::jthread worker_;
-    AudioTraceWriter trace_writer_;
     XONE_AUDIO_TELEMETRY(
+        AudioTraceWriter trace_writer_;
         std::array<Clock::time_point,16> trace_last_start_{};
         std::array<uint64_t,16> trace_last_stream_{};
     )
@@ -53,7 +65,7 @@ private:
             completed.queue_us=std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-work.queued).count();
             )
             try{
-                AudioUsbTraceScope usb_trace(trace_writer_,work.trace,work.token,work.queued,work.scheduled_at,work.deadline);
+                XONE_AUDIO_TELEMETRY(AudioUsbTraceScope usb_trace(trace_writer_,work.trace,work.token,work.queued,work.scheduled_at,work.deadline);)
                 std::stop_callback cancelled(work.cancellation,[active]()mutable{active.request_stop();});
                 for(const auto &packet:work.packets){
                     if(stop.stop_requested()){completed.status=-19;break;}

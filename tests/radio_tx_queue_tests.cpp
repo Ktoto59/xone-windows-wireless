@@ -59,7 +59,7 @@ int main(){try{
         queue.push(work(1));{std::unique_lock lock(mutex);require(changed.wait_for(lock,1s,[&]{return entered;}));}
         require(queue.poll().empty()); // An accepted request is not USB success.
         const auto before=RadioTxQueue::Clock::now();
-        auto media=work(2,true);media.scheduled_at=before-10ms;
+        auto media=work(2,true);XONE_AUDIO_TELEMETRY(media.scheduled_at=before-10ms;)
         require(queue.push(std::move(media)));require(queue.push(work(3)));auto expired=work(4,true);expired.deadline=RadioTxQueue::Clock::now()-1ms;require(queue.push(std::move(expired)));
         require(RadioTxQueue::Clock::now()-before<100ms); // Slow USB cannot hold producers.
         {std::lock_guard lock(mutex);release=true;}changed.notify_all();

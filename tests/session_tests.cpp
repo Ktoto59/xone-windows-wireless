@@ -666,7 +666,7 @@ int main() {
             release=true;
             const auto polled=SchedulingClock::now();
             RawGipTransmit media{1,3,encode_gip({0x60,32,1,0,Bytes(1536)}),true,polled+std::chrono::seconds(1)};
-            media.session_polled=polled;media.core_enqueued=polled-std::chrono::milliseconds(3);
+            XONE_AUDIO_TELEMETRY(media.session_polled=polled;media.core_enqueued=polled-std::chrono::milliseconds(3);)
             raw.requests={std::move(media)};wait([&]{session.tick();return raw.results.size()>=2;});
             check(raw.results.size()==2 && raw.results.back()==std::pair<uint32_t,int>{3,0},"Old completion reached reused WCID");
             session.tick();session.tick();

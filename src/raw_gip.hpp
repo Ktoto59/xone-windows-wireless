@@ -6,18 +6,19 @@
 #include <algorithm>
 #include <stop_token>
 #include "audio_trace.hpp"
+#include "audio_telemetry.hpp"
 namespace xone {
 using Bytes=std::vector<uint8_t>;
 struct RawGipTransmit {
     uint8_t wcid;uint32_t token;Bytes data;bool audio=false;
     std::chrono::steady_clock::time_point media_deadline=std::chrono::steady_clock::time_point::max();
     std::stop_token cancellation;
-    std::chrono::steady_clock::time_point scheduled_at{};
     AudioTraceContext trace;
-    std::chrono::steady_clock::time_point core_enqueued{},session_polled{};
+    XONE_AUDIO_TELEMETRY(std::chrono::steady_clock::time_point scheduled_at{},core_enqueued{},session_polled{};)
 };
 struct RawGipCompletionTiming {
-    std::chrono::steady_clock::time_point finished,session_routing{};
+    std::chrono::steady_clock::time_point finished;
+    XONE_AUDIO_TELEMETRY(std::chrono::steady_clock::time_point session_routing{};)
 };
 struct RawGipFault {uint8_t wcid;std::string error;};
 inline void prioritize_control(std::vector<RawGipTransmit> &requests){

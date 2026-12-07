@@ -51,7 +51,7 @@ Run stream(AudioTraceLayout *trace){
         if(const auto wake=core.wake_at(now))hash(result,audio_trace_ns(*wake));
         for(const auto &tx:core.outbound()){
             ++result.sends;for(auto byte:tx.data)hash(result,byte);
-            hash(result,audio_trace_ns(tx.scheduled_at));hash(result,audio_trace_ns(tx.media_deadline));
+            hash(result,audio_trace_ns(tx.media_deadline));
             const auto parsed=parse_gip(tx.data);check(parsed.size()==1 && parsed[0].payload==Bytes(1536,0x5a));
             core.complete(1,tx.token,n==50?-18:n==120?-5:0,now+100us);
         }
