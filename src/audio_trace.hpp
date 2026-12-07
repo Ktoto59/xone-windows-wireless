@@ -30,7 +30,11 @@ inline uint64_t audio_trace_ns(std::chrono::steady_clock::time_point at){
 // be a data race. Each lane has exactly one producer, independent readers.
 template<size_t Capacity> struct AudioTraceRing {
     struct Slot {std::atomic<uint64_t> version{0};std::array<std::atomic<uint64_t>,25> words{};};
-    std::atomic<uint64_t> published{0};std::array<Slot,Capacity> slots{};
+    std::atomic<uint64_t> published{0};
+    std::array<Slot,Capacity> slots;
+    // Use member initialization for each Slot. Aggregate value-initialization
+    // of the production-size array can exhaust the MSVC compiler heap.
+    AudioTraceRing() noexcept {}
     void push(const AudioTraceEvent &event)noexcept{
         const auto sequence=published.load(std::memory_order_relaxed)+1;
         auto &slot=slots[(sequence-1)%Capacity];
