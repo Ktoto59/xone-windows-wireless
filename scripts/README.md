@@ -8,13 +8,17 @@ WinUSB radio and signed USBip virtual bus; Python is a development reference.
 
 | Entry point | Purpose |
 | --- | --- |
-| `Build-Appliance.cmd` | Build C++ host/radio candidate and run its synthetic checks |
+| `Build-Appliance.cmd --release` | Build the production C++ host and radio and run their tests |
+| `Build-Appliance.cmd --diagnostics` | Build the same P3 + low-latency runtime with extended timing counters |
+| `Test-ApplianceTransport.cmd --release` or `--diagnostics` | Run transport and memory tests against the corresponding appliance objects |
 | `Build-Appliance.cmd --no-diagnostics <output-directory>` | Build without runtime diagnostic writers |
 | `Build-Installer.ps1` | Build and package the installer; requires Inno Setup |
 | `Package-Release.ps1` | Package existing binaries and corresponding public source |
 | `Test-Installer.ps1` | Isolated registration/removal smoke test without hardware hooks |
 | `Setup-Action.ps1` | Installer maintenance dispatcher; normally invoked by Setup |
 | `Set-AutomaticBridge.ps1` | Manage this installation's sign-in host |
+| `Get-AudioSchedulingStatus.ps1` | Show MMCSS status and the requested headset receive mode |
+| `Set-AudioSchedulingProfile.ps1` | Save `-Profile P3` or `P6` and/or `-HeadsetReceiveMode low-latency` or `zero-copy` for the next start |
 | `Run-MaintainedBridge.ps1` | Compatibility start/stop entry point for the native host |
 | `Get-ControllerStatus.ps1` | Read aggregate state; native candidates query memory IPC |
 | `Restore-Stock.ps1` | Explicit stock-driver recovery |

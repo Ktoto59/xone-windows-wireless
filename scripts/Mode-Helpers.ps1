@@ -75,7 +75,12 @@ function Invoke-XoneModeMaintenance([string]$Root,[ValidateSet('Bridge','Stock')
     try{
         $process=Start-Process -FilePath (Get-XoneSystemTool 'WindowsPowerShell/v1.0/powershell.exe') -ArgumentList $arguments -WorkingDirectory $Root -Verb RunAs -WindowStyle Hidden -PassThru -Wait
     }catch{throw ('Windows approval was cancelled or the driver operation could not start. The bridge has not been started. '+$_.Exception.Message)}
-    $result=Read-XoneJson $path
+    try{$result=Read-XoneJson $path}
+    finally{
+        foreach($reply in @($path,($path+'.error.txt'))){
+            if([IO.File]::Exists($reply)){[IO.File]::Delete($reply)}
+        }
+    }
     if($process.ExitCode -ne 0 -or -not $result -or -not $result.Success){
         $reason=if($result.Error){$result.Error}else{'No successful driver-operation result was received.'}
         throw $reason

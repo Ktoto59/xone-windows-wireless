@@ -111,11 +111,11 @@ void Core::trim_capture(Clock::time_point now){
 #if XONE_ENABLE_AUDIO_TELEMETRY
 void Core::report_media_drops(Clock::time_point now){
     if(stats_.dropped!=reported_capture_drops_ && (capture_reported_at_==Clock::time_point{} || now-capture_reported_at_>=std::chrono::seconds(1))){
-        diagnostic("capture_dropped",{{"wcid",stats_.wcid},{"count",stats_.dropped-reported_capture_drops_},{"total",stats_.dropped},{"pending_capture",capture_wait_.size()}},true);
+        XONE_DIAGNOSTIC("capture_dropped",{{"wcid",stats_.wcid},{"count",stats_.dropped-reported_capture_drops_},{"total",stats_.dropped},{"pending_capture",capture_wait_.size()}},true);
         reported_capture_drops_=stats_.dropped;capture_reported_at_=now;++stats_.capture_drop_reports;
     }
     if(stats_.render_expired!=reported_render_expired_ && (render_reported_at_==Clock::time_point{} || now-render_reported_at_>=std::chrono::seconds(1))){
-        diagnostic("render_expired",{{"wcid",stats_.wcid},{"generation",stats_.generation},{"count",stats_.render_expired-reported_render_expired_},{"total",stats_.render_expired}},true);
+        XONE_DIAGNOSTIC("render_expired",{{"wcid",stats_.wcid},{"generation",stats_.generation},{"count",stats_.render_expired-reported_render_expired_},{"total",stats_.render_expired}},true);
         reported_render_expired_=stats_.render_expired;render_reported_at_=now;++stats_.render_expiry_reports;
     }
 }
@@ -183,6 +183,7 @@ void Core::clear_audio(Clock::time_point now){
         stats_.pcm_discarded+=pcm_.size();
         stats_.pcm_pending-=pcm_.size();
         render_last_enqueued_={};
+        render_last_submit_={};render_refill_due_={};
         stats_.pcm_last_enqueued=stats_.pcm_received;
     )
     pcm_.clear();capture_.clear();capture_times_.clear();stats_.layout=false;credits_=0;
@@ -207,7 +208,7 @@ void Core::imported(){
     XONE_AUDIO_TELEMETRY(initialization_={};)
     control_=std::make_unique<Control>(profile_);stats_.recovery_required=false;
     if(trace_.enabled())trace_range(AudioEvent::lifecycle,AudioReason::import,Clock::now(),0,0,0,0);
-    XONE_AUDIO_TELEMETRY(diagnostic("usb_session_initialized",{{"wcid",stats_.wcid},{"imports",stats_.usb_imports},{"announce_replays",stats_.announce_replays}});)
+    XONE_AUDIO_TELEMETRY(XONE_DIAGNOSTIC("usb_session_initialized",{{"wcid",stats_.wcid},{"imports",stats_.usb_imports},{"announce_replays",stats_.announce_replays}});)
 }
 void Core::detach(Clock::time_point now,TxEnd end){
     (void)end;
@@ -287,7 +288,7 @@ void Core::recover_usb(const char *reason,Clock::time_point now){
     if(trace_.enabled())trace_range(AudioEvent::lifecycle,AudioReason::recovery,Clock::now(),0,0,0,0);
     const auto wcid=stats_.wcid;auto announce=announce_;const auto was_imported=imported_once_;
     reset(now);announce_=std::move(announce);imported_once_=was_imported;stats_.wcid=wcid;stats_.recovery_required=wcid!=0;
-    diagnostic(std::string_view(reason).starts_with("control")?"usb_recovery_required":"audio_recovery_required",{{"wcid",wcid},{"generation",stats_.generation},{"reason",reason}},true);
+    XONE_DIAGNOSTIC(std::string_view(reason).starts_with("control")?"usb_recovery_required":"audio_recovery_required",{{"wcid",wcid},{"generation",stats_.generation},{"reason",reason}},true);
 }
 uint32_t Core::transmit(uint32_t seq,Bytes data,bool audio,Clock::time_point now){
     do{if(++next_token_==0)++next_token_;}while(tokens_.contains(next_token_));
@@ -298,7 +299,7 @@ uint32_t Core::transmit(uint32_t seq,Bytes data,bool audio,Clock::time_point now
     return next_token_;
 }
 void Core::submit(Request r,Clock::time_point now){
-    if(diagnostic_verbose)diagnostic("urb_submit",{{"seq",r.seq},{"ep",r.ep},{"direction",r.direction},{"length",r.length},{"pending",pending_.size()}});
+    if(diagnostic_verbose)XONE_DIAGNOSTIC("urb_submit",{{"seq",r.seq},{"ep",r.ep},{"direction",r.direction},{"length",r.length},{"pending",pending_.size()}});
     if(!control_)throw Error("URB before USB import");if(pending_.contains(r.seq))throw Error("Duplicate active URB sequence");
     if(r.command==2){
         XONE_AUDIO_TELEMETRY(if(const auto p=pending_.find(r.unlink_target);p!=pending_.end())end_tx_block(p->second,now,TxEnd::cancelled);)
@@ -310,7 +311,7 @@ void Core::submit(Request r,Clock::time_point now){
             if((r.setup[0]==0 && r.setup[1]==9) || (r.setup[0]==1 && r.setup[1]==11)){
                 XONE_AUDIO_TELEMETRY(
                 auto &count=r.setup[1]==9?initialization_.configurations:initialization_.interfaces;
-                if(++count==1)diagnostic("usb_initialization_control",{{"wcid",stats_.wcid},{"import",stats_.usb_imports},{"request",r.setup[1]},{"value",r.setup[2]|(unsigned(r.setup[3])<<8)},{"index",r.setup[4]|(unsigned(r.setup[5])<<8)}});
+                if(++count==1)XONE_DIAGNOSTIC("usb_initialization_control",{{"wcid",stats_.wcid},{"import",stats_.usb_imports},{"request",r.setup[1]},{"value",r.setup[2]|(unsigned(r.setup[3])<<8)},{"index",r.setup[4]|(unsigned(r.setup[5])<<8)}});
                 )
                 std::vector<uint32_t> disabled;
                 for(const auto &[seq,p]:pending_)if(r.setup[1]==9 || !control_->endpoint(static_cast<uint8_t>(p.request.ep|(p.request.direction?128:0))))disabled.push_back(seq);
@@ -330,7 +331,7 @@ void Core::submit(Request r,Clock::time_point now){
             XONE_AUDIO_TELEMETRY(for(const auto &p:parsed){
                 XONE_AUDIO_TELEMETRY(if(p.decoded.command==5){++stats_.power_commands;stats_.last_power=hex(p.wire);})
                 if(p.decoded.command<64){const auto bit=uint64_t(1)<<p.decoded.command;
-                    if(!(initialization_.commands&bit))diagnostic("usb_initialization_gip",{{"wcid",stats_.wcid},{"import",stats_.usb_imports},{"command",p.decoded.command},{"length",p.wire.size()}});
+                    if(!(initialization_.commands&bit))XONE_DIAGNOSTIC("usb_initialization_gip",{{"wcid",stats_.wcid},{"import",stats_.usb_imports},{"command",p.decoded.command},{"length",p.wire.size()}});
                     initialization_.commands|=bit;
                 }
             })}
@@ -338,7 +339,7 @@ void Core::submit(Request r,Clock::time_point now){
     }
     XONE_AUDIO_TELEMETRY(
     auto &requests=kind==Kind::irq_in?initialization_.irq_in:kind==Kind::irq_out?initialization_.irq_out:kind==Kind::capture?initialization_.capture:initialization_.render;
-    if(++requests==1)diagnostic("usb_initialization_endpoint",{{"wcid",stats_.wcid},{"import",stats_.usb_imports},{"endpoint",r.ep},{"direction",r.direction},{"iso",iso}});
+    if(++requests==1)XONE_DIAGNOSTIC("usb_initialization_endpoint",{{"wcid",stats_.wcid},{"import",stats_.usb_imports},{"endpoint",r.ep},{"direction",r.direction},{"iso",iso}});
     )
     if(kind==Kind::irq_out && connector_.preserve_wireless){
         const Bytes zero(14),observed{0,0,0,0,0,0,0x55,0x53,0,0,0,0,0,0};Bytes forwarded;
@@ -364,7 +365,17 @@ void Core::submit(Request r,Clock::time_point now){
                 render.sources[render.source_count++]={static_cast<uint32_t>(payload.data()-request.data.data()),static_cast<uint8_t>(i),g.sequence};++render.slot_frames[i];
             });
         }}catch(const Stall &){trace_rejected(request,-95,now);render.source_count=0;fail(seq,-95);return;}catch(const Error &){trace_rejected(request,-71,now);render.source_count=0;fail(seq,-71);return;}catch(const std::length_error &){trace_rejected(request,-12,now);render.source_count=0;fail(seq,-12);return;}
-        XONE_AUDIO_TELEMETRY(render.first_frame=stats_.pcm_received+1;stats_.pcm_received+=render.source_count;stats_.pcm_pending+=render.source_count;)
+        XONE_AUDIO_TELEMETRY(
+            // Arrival at Core, including any delay before socket dispatch. Ignore
+            // rejected requests, initial startup and cross-import intervals.
+            if(render.source_count){
+                stats_.render_submit_gap.observe(render_last_submit_,now);
+                render_last_submit_=now;
+                const auto due=std::exchange(render_refill_due_,Clock::time_point{});
+                if(due!=Clock::time_point{} && now>due)stats_.render_refill_late.observe(due,now);
+            }
+            render.first_frame=stats_.pcm_received+1;stats_.pcm_received+=render.source_count;stats_.pcm_pending+=render.source_count;
+        )
         if(trace_.enabled()){render.trace_first=trace_next_frame_+1;trace_next_frame_+=render.source_count;render.trace_urb_ordinal=++trace_next_urb_;}
     }
     switch(kind){
@@ -382,7 +393,7 @@ void Core::pump(Clock::time_point now){
     while(auto seq=head(irq_wait_)){
         if(irq_.empty())break;const auto &r=pending_.at(*seq).request;
         if(irq_.front().size()>static_cast<size_t>(r.length)){fail(*seq,-90);continue;}
-        XONE_AUDIO_TELEMETRY(if(++initialization_.irq_delivered==1)diagnostic("usb_initialization_reply",{{"wcid",stats_.wcid},{"import",stats_.usb_imports},{"command",irq_.front().front()},{"length",irq_.front().size()}});)
+        XONE_AUDIO_TELEMETRY(if(++initialization_.irq_delivered==1)XONE_DIAGNOSTIC("usb_initialization_reply",{{"wcid",stats_.wcid},{"import",stats_.usb_imports},{"command",irq_.front().front()},{"length",irq_.front().size()}});)
         Completion c;c.data=std::move(irq_.front());irq_.pop_front();c.actual=static_cast<uint32_t>(c.data.size());finish(*seq,std::move(c));
     }
     while(auto seq=head(capture_wait_)){
@@ -531,7 +542,7 @@ void Core::radio(uint8_t kind,uint8_t wcid,std::span<const uint8_t> data,Clock::
     }else throw Error("Unknown radio event");pump(now);
 }
 void Core::complete(uint8_t wcid,uint32_t token,int32_t status,Clock::time_point now){
-    if((status && status!=-18) || diagnostic_verbose)diagnostic("radio_tx_complete",{{"wcid",wcid},{"token",token},{"status",status}},status!=0);
+    if((status && status!=-18) || diagnostic_verbose)XONE_DIAGNOSTIC("radio_tx_complete",{{"wcid",wcid},{"token",token},{"status",status}},status!=0);
     if(wcid!=stats_.wcid)return;const auto t=tokens_.find(token);if(t==tokens_.end())return;
     const auto seq=t->second;tokens_.erase(t);auto it=pending_.find(seq);if(it==pending_.end())return;auto &p=it->second;p.token=0;
     XONE_AUDIO_TELEMETRY(end_tx_block(p,now,status==-18 || status==-110?TxEnd::expired:status==-125?TxEnd::cancelled:status?TxEnd::failed:TxEnd::completed);)
@@ -564,6 +575,11 @@ void Core::complete(uint8_t wcid,uint32_t token,int32_t status,Clock::time_point
             stats_.pcm_pending-=p.in_flight;
             p.in_flight=0;
             ++stats_.audio_tx;
+            // Measure only a clean drain after a successful final block, excluding
+            // outstanding TX time and the normal wait until the next render slot.
+            // A deliberate application pause can produce the same signal.
+            if(render_wait_.size()==1 && pcm_.empty() && !p.media_lost && render_deadline_!=Clock::time_point{})
+                render_refill_due_=std::max(now,render_deadline_);
         )
         for(size_t i=0;i<p.sent_frames.size();++i)p.sent_frames[i]+=p.sending_frames[i];
         p.sending_frames.fill(0);p.sending_slots=0;p.deadline=now+std::chrono::seconds(5);

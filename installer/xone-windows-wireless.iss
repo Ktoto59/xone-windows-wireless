@@ -1,6 +1,6 @@
 ; SPDX-License-Identifier: GPL-2.0-or-later
 #ifndef AppVersion
-  #define AppVersion "0.1.0-rc.8.3"
+  #define AppVersion "0.1.0"
 #endif
 #ifndef BuildSuffix
   #define BuildSuffix ""
@@ -25,9 +25,9 @@ DefaultGroupName=xone-windows-wireless
 OutputBaseFilename=xone-windows-wireless-{#AppVersion}{#BuildSuffix}-Setup-x64
 #endif
 AppVersion={#AppVersion}
-VersionInfoVersion=0.1.0.803
+VersionInfoVersion=0.1.0.1000
 VersionInfoTextVersion={#AppVersion}
-VersionInfoProductVersion=0.1.0.803
+VersionInfoProductVersion=0.1.0.1000
 VersionInfoProductTextVersion={#AppVersion}
 AppVerName=xone Wireless {#AppVersion}
 AppPublisher=Ktoto59
@@ -53,9 +53,15 @@ RestartApplications=no
 SetupLogging=no
 UsePreviousTasks=yes
 
+[Messages]
+WizardSelectTasks=Start xone Wireless
+SelectTasksDesc=Choose when the bridge should run.
+SelectTasksLabel2=Connect one Xbox Wireless Adapter and keep it plugged in. Setup prepares the drivers and headset audio automatically.
+ReadyLabel1=Check your choices before starting adapter setup.
+
 [Tasks]
-Name: "autostart"; Description: "Start automatically when I sign in to Windows"; GroupDescription: "Startup:"
-Name: "startnow"; Description: "Start xone Wireless after installation"; GroupDescription: "Startup:"
+Name: "autostart"; Description: "Start when I sign in to Windows"
+Name: "startnow"; Description: "Start as soon as setup is complete"
 
 [Files]
 #ifdef InstallerSmokeTest
@@ -81,6 +87,7 @@ Name: "{group}\Uninstall xone-windows-wireless"; Filename: "{uninstallexe}"; Ico
 var
   SetupGate: THandle;
   PreflightExtracted: Boolean;
+  AdapterOutcome: String;
 
 #ifndef InstallerSmokeTest
 function CreateSetupMutex(Attributes: LongWord; InitialOwner: Boolean; Name: String): THandle;
@@ -108,13 +115,16 @@ begin
 end;
 function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo,
   MemoTypeInfo, MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
+var
+  OnLogin, StartNow: String;
 begin
-  Result := 'Keep the Xbox Wireless Adapter connected.' + NewLine + NewLine +
-    'Setup prepares the adapter and required Windows components, then applies the startup options below.' + NewLine +
-    'Windows asks for administrator approval for adapter setup. The first USBip installation can briefly restart USB hubs.' + NewLine + NewLine +
-    MemoTasksInfo + NewLine + NewLine +
-    'Do not update headset/controller firmware through this bridge. Stop it and use a physical USB data cable.' + NewLine + NewLine +
-    'Start selects WinUSB and runs the bridge; Stop returns to the Microsoft driver. Driver changes ask for administrator approval.';
+  if WizardIsTaskSelected('autostart') then OnLogin := 'On' else OnLogin := 'Off';
+  if WizardIsTaskSelected('startnow') then StartNow := 'Yes' else StartNow := 'No';
+  Result := 'Start at sign-in: ' + OnLogin + NewLine + 'Start after setup: ' + StartNow + NewLine +
+    'Headset defaults: P3 + low-latency. Saved overrides are kept.' + NewLine + NewLine +
+    'Approve adapter setup when Windows asks. First-time USBip setup can briefly restart USB hubs.' + NewLine + NewLine +
+    'Start uses WinUSB. Stop restores the Microsoft driver. An upgrade keeps a stopped adapter in Microsoft mode.' + NewLine + NewLine +
+    'For firmware updates, stop the bridge and connect the device with a USB data cable.';
 end;
 function StartupChoice: String;
 begin
@@ -122,7 +132,31 @@ begin
 end;
 function MaintenanceResultPath(Action: String): String;
 begin
+#ifdef InstallerSmokeTest
   Result := ExpandConstant('{app}\work\setup-') + Action + '.json';
+#else
+  { Inno removes the temporary replies when Setup or Uninstall exits. }
+  Result := ExpandConstant('{tmp}\setup-') + Action + '.json';
+#endif
+end;
+
+function ReadAdapterOutcome(): String;
+var
+  Lines: TArrayOfString;
+  StatePath: String;
+begin
+  StatePath := MaintenanceResultPath('ConfigureStartup') + '.state.txt';
+  Result := '';
+#ifdef InstallerSmokeTest
+  if not FileExists(StatePath) then begin
+    Result := 'ready';
+    Exit;
+  end;
+#endif
+  if LoadStringsFromFile(StatePath, Lines) then
+    if GetArrayLength(Lines) = 1 then Result := Trim(Lines[0]);
+  if (Result <> 'ready') and (Result <> 'stock') and (Result <> 'reconnect') then
+    RaiseException('Could not verify the adapter state. Keep the adapter connected and retry Setup.');
 end;
 
 function MaintenanceFailure(Action, Message: String; ResultCode: Integer): String;
@@ -137,7 +171,7 @@ begin
       Result := Result + #13#10 + Copy(Lines[I], 1, 350);
     end;
   end;
-  Result := Result + #13#10 + #13#10 + 'Local details: ' + MaintenanceResultPath(Action);
+  Result := Result + #13#10 + #13#10 + 'Keep the adapter connected. Correct the issue above and retry Setup.';
 end;
 
 function RunMaintenance(Action: String; Elevated: Boolean; var ResultCode: Integer): Boolean;
@@ -159,6 +193,7 @@ begin
   ResultCode := 0;
   ProgramPath := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
   DeleteFile(MaintenanceResultPath(Action) + '.error.txt');
+  if Action = 'ConfigureStartup' then DeleteFile(MaintenanceResultPath(Action) + '.state.txt');
   Parameters := '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\scripts\Setup-Action.ps1') + '" -Action ' + Action + ' -ResultPath "' + MaintenanceResultPath(Action) + '"';
   if Action = 'InitializePreferences' then Parameters := Parameters + ' -Startup ' + StartupChoice;
   if Action = 'Start' then Parameters := Parameters + ' -AfterSetup';
@@ -216,7 +251,9 @@ begin
     if LoadStringsFromFile(ResultPath + '.error.txt', Lines) then
       for I := 0 to GetArrayLength(Lines) - 1 do
         Result := Result + #13#10 + Lines[I];
+#ifdef InstallerSmokeTest
     Log(Result);
+#endif
   end;
 end;
 
@@ -232,8 +269,9 @@ begin
     ApplyMaintenance('InitializePreferences', 'Saving installation preferences...', 'Could not save installation preferences.', False);
     ApplyMaintenance('AutomaticSetup', 'Preparing adapter and Windows components...', 'Adapter setup did not complete.', True);
     ApplyMaintenance('ConfigureStartup', 'Applying Windows sign-in settings...', 'Could not apply startup settings.', False);
+    AdapterOutcome := ReadAdapterOutcome();
     ReleaseSetupGate();
-    if WizardIsTaskSelected('startnow') and not NeedRestart then
+    if WizardIsTaskSelected('startnow') and (AdapterOutcome = 'ready') and not NeedRestart then
       ApplyMaintenance('Start', 'Starting xone Wireless...', 'Could not start the bridge.', False);
   end;
 end;
@@ -241,10 +279,19 @@ end;
 procedure CurPageChanged(CurPageID: Integer);
 begin
   if CurPageID = wpFinished then begin
-    if NeedRestart and not WizardIsTaskSelected('autostart') then
-      WizardForm.FinishedLabel.Caption := 'Restart Windows to complete adapter setup. Then use Start xone Wireless from the Start menu. Automatic startup is off.'
-    else if not NeedRestart and not WizardIsTaskSelected('startnow') then
-      WizardForm.FinishedLabel.Caption := 'Setup is complete. Use Start xone Wireless from the Start menu when you are ready to connect your devices.';
+    if NeedRestart then begin
+      if (AdapterOutcome = 'stock') or not WizardIsTaskSelected('autostart') then
+        WizardForm.FinishedLabel.Caption := 'Restart Windows. Then choose Start xone Wireless in the Start menu when you want to use the bridge.'
+      else
+        WizardForm.FinishedLabel.Caption := 'Restart Windows to complete adapter setup. The bridge will start when you sign in.';
+    end else if AdapterOutcome = 'stock' then
+      WizardForm.FinishedLabel.Caption := 'The Microsoft driver is still active. Choose Start xone Wireless in the Start menu to switch to the bridge.'
+    else if AdapterOutcome = 'reconnect' then
+      WizardForm.FinishedLabel.Caption := 'Unplug the adapter, plug it back into the same USB port, then choose Start xone Wireless in the Start menu.'
+    else if not WizardIsTaskSelected('startnow') then
+      WizardForm.FinishedLabel.Caption := 'Setup is complete. Choose Start xone Wireless in the Start menu when you are ready.'
+    else
+      WizardForm.FinishedLabel.Caption := 'Turn on your device. If it is new, pair it with the adapter. For headset audio, select the headset in Windows Sound settings.';
   end;
 end;
 

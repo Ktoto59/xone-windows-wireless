@@ -16,6 +16,9 @@ jobs:
       - name: Build and test the P3 Release profile
         shell: cmd
         run: scripts\Build-Appliance.cmd --release
+      - name: Verify Release USB, recovery and RAM status with the packaged objects
+        shell: cmd
+        run: scripts\Test-ApplianceTransport.cmd --release
       - name: Test C++ recovery, journals and Python parity
         shell: cmd
         run: scripts\Test-CppBridge.cmd
@@ -24,11 +27,9 @@ jobs:
       - name: Build and test the P3 Diagnostic profile
         shell: cmd
         run: scripts\Build-Appliance.cmd --diagnostics
-      - name: Test Diagnostic RAM status and snapshot comparison
-        shell: pwsh
-        run: |
-          $env:XONE_TEST_CANDIDATE = 'outputs/appliance-diagnostic'
-          python -m unittest discover -s tests -p runtime_state_integration_tests.py
+      - name: Verify Diagnostic USB, PCM continuity and RAM status with the packaged objects
+        shell: cmd
+        run: scripts\Test-ApplianceTransport.cmd --diagnostics
   public-content:
     runs-on: ubuntu-latest
     steps:
@@ -44,7 +45,7 @@ jobs:
       - name: Test native tools and maintenance bootstrap
         shell: powershell
         run: |
-          foreach ($test in @('system_tool_tests.ps1','setup_action_tests.ps1','automatic_bridge_tests.ps1','mode_switch_tests.ps1','recovery_migration_tests.ps1','device_config_tests.ps1','setup_helpers_tests.ps1','adapter_idle_power_tests.ps1')) {
+          foreach ($test in @('system_tool_tests.ps1','setup_action_tests.ps1','automatic_bridge_tests.ps1','mode_switch_tests.ps1','recovery_migration_tests.ps1','device_config_tests.ps1','setup_helpers_tests.ps1','adapter_idle_power_tests.ps1','release_privacy_tests.ps1')) {
             & "$env:windir\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path tests $test)
             if ($LASTEXITCODE -ne 0) { throw ('Failed: ' + $test) }
           }

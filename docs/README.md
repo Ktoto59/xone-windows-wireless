@@ -9,6 +9,7 @@ that its installer has been published.
 
 | Guide | Purpose |
 | --- | --- |
+| [Stable release 0.1.0](releases/RELEASE-0.1.0.md) | Headset defaults, installation and verified scope |
 | [Installation](INSTALL.md) | Setup, upgrade and removal |
 | [Limitations](LIMITATIONS.md) | Supported behavior and outstanding validation |
 | [Troubleshooting](TROUBLESHOOTING.md) | Recovery and diagnostic collection |
@@ -38,6 +39,9 @@ See the [changelog](../CHANGELOG.md) for changes in the current branch.
 Historical notes describe their specific versions, including older file-based
 state handling; they are not instructions for the latest checkout.
 
+- [0.1.0](releases/RELEASE-0.1.0.md)
+- [RC.8.3](releases/RELEASE-rc.8.3.md)
+- [RC.7](releases/RELEASE-rc.7.md)
 - [alpha.5](releases/RELEASE-alpha.5.md)
 - [alpha.5.1](releases/RELEASE-alpha.5.1.md)
 - [alpha.5.2](releases/RELEASE-alpha.5.2.md)

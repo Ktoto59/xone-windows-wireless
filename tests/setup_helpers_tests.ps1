@@ -15,6 +15,28 @@ try{
     $first=@([pscustomobject]@{Name='controller';Mac='020000000001';Profile='controller-0b12-usb.json'})
     Set-XoneSetupConfig $taskDirectory '' $first
     Check ((Read-XoneDeviceConfig $path).Devices[0].Mac -eq '020000000001') 'Valid config not saved'
+    $setAudio=Join-Path $taskRoot 'scripts/Set-AudioSchedulingProfile.ps1'
+    $original=Read-XoneJson $path
+    $original | Add-Member IdlePowerEnabled $false
+    Write-XoneJson $path $original
+    & $setAudio -Root $taskDirectory -HeadsetReceiveMode Zero-Copy | Out-Null
+    Check (-not (Read-XoneJson $path).AudioProfile) 'Changing receive mode also changed scheduling'
+    & $setAudio -Root $taskDirectory -Profile P6 | Out-Null
+    Set-XoneSetupConfig $taskDirectory '' $first
+    $kept=Read-XoneJson $path
+    Check ($kept.HeadsetUsbipReceiveMode -ceq 'zero-copy' -and $kept.AudioProfile -ceq 'P6' -and $kept.IdlePowerEnabled -eq $false) 'Re-enrollment lost user settings'
+    $saved=[IO.File]::ReadAllText($path)
+    Reject {& $setAudio -Root $taskDirectory} 'No-op setting accepted'
+    Reject {& $setAudio -Root $taskDirectory -HeadsetReceiveMode 'invalid'} 'Unknown mode accepted'
+    Check ([IO.File]::ReadAllText($path) -ceq $saved) 'Bad options changed user settings'
+    foreach($badMode in @('LOW-LATENCY','',$null,$true,42,('low-latency','zero-copy'))){
+        $kept.HeadsetUsbipReceiveMode=$badMode
+        Write-XoneJson $path $kept
+        Reject {Read-XoneDeviceConfig $path} 'Invalid receive mode in config accepted'
+    }
+    & $setAudio -Root $taskDirectory -Profile P3 -HeadsetReceiveMode low-latency | Out-Null
+    $restored=Read-XoneJson $path
+    Check ($restored.HeadsetUsbipReceiveMode -ceq 'low-latency' -and $restored.AudioProfile -ceq 'P3') 'Could not restore release defaults'
     $invalid=@($first)+@([pscustomobject]@{Name='headset';Mac='020000000001';Profile='headset-0b32-usb.json'})
     Reject {Set-XoneSetupConfig $taskDirectory '' $invalid} 'Duplicate mapping was accepted'
     Check ((Read-XoneDeviceConfig $path).Devices.Count -eq 1) 'Invalid edit overwrote the working configuration'

@@ -22,6 +22,7 @@ if(-not (Test-Path -LiteralPath $taskCapabilitiesPath -PathType Leaf)){throw 'Bu
 $taskCapabilities=Get-Content -LiteralPath $taskCapabilitiesPath -Raw | ConvertFrom-Json
 if($taskCapabilities.Version -cne $Version -or $taskCapabilities.BaseCommit -cne $taskCommit -or
    $taskCapabilities.DefaultAudioProfile -cne 'P3' -or $taskCapabilities.RuntimeState -cne 'memory-v1' -or
+   $taskCapabilities.DefaultHeadsetReceiveMode -cne 'low-latency' -or
    $taskCapabilities.PacketTrace -ne $false -or $taskCapabilities.AudioTrace -ne $false -or
    $taskCapabilities.DiagnosticJournal -ne $false -or $taskCapabilities.AudioTelemetryEnabled -ne [bool]$EnableDiagnostics){
     throw ('Runtime capabilities do not match the '+$taskProfile+' profile and source commit.')
@@ -57,6 +58,9 @@ function Assert-PublicReleaseBinary([string]$Path){
     $texts=@([Text.Encoding]::UTF8.GetString($bytes),[Text.Encoding]::Unicode.GetString($bytes))
     if($bytes.Length -gt 1){$texts+=([Text.Encoding]::Unicode.GetString($bytes,1,$bytes.Length-1))}
     foreach($text in $texts){
+        if($text -cmatch 'XONE_CPP_LOG_DIR|XONE_CPP_TRACE|XONE_AUDIO_TRACE|native-crash-stack\.txt|--capture|--status-file|--verbose|\.jsonl|Cannot write controller status|journal_stopping|AUDIO RX WCID='){
+            throw ('Development logging or capture code in packaged executable: '+[IO.Path]::GetFileName($Path))
+        }
         if($text -match '(?i)\b[a-z]:[\\/]Users[\\/](?!Public\b|Default\b)[^\s\\/`"<>]+' -or $text -match '\bS-1-5-21-\d+-\d+-\d+-\d+\b'){
             throw ('Personal path/SID in executable: '+[IO.Path]::GetFileName($Path)+'. Rebuild the release targets with NDEBUG; do not publish this binary.')
         }
@@ -64,7 +68,7 @@ function Assert-PublicReleaseBinary([string]$Path){
 }
 $taskRuntimeFiles=@('LICENSE','third_party/json/LICENSE.MIT','third_party/vigem/LICENSE',
     'docs/INSTALL.md','docs/TROUBLESHOOTING.md','docs/cpp-bridge.md',
-    'docs/releases/RELEASE-rc.7.md',
+    'docs/releases/RELEASE-0.1.0.md',
     'docs/LIMITATIONS.md','docs/PRIVACY.md','docs/UPSTREAM.md',
     'scripts/Setup-Action.ps1','scripts/Setup-Helpers.ps1','scripts/Setup-Lifecycle.ps1','scripts/Device-Config.ps1','scripts/Stock-Driver.ps1','scripts/Recovery-State.ps1','scripts/Recovery-Catalog.cs','scripts/Repair-XoneRecovery.ps1',
     'scripts/Set-XoneMode.ps1','scripts/Mode-Helpers.ps1',
@@ -88,6 +92,11 @@ try{
         }
     }
     foreach($taskFile in $taskRuntimeFiles){Copy-PackageFile $taskFile $taskStage}
+    foreach($scriptFile in Get-ChildItem -LiteralPath (Join-Path $taskStage 'scripts') -Filter '*.ps1'){
+        if([IO.File]::ReadAllText($scriptFile.FullName) -match '(?i)\b(?:Start|Stop)-Transcript\b|\.log\b|\.jsonl\b|-RedirectStandard(?:Error|Output)\b'){
+            throw ('Logging in a packaged script: '+$scriptFile.Name)
+        }
+    }
     $taskOutput=Join-Path $taskStage 'outputs'
     [void][IO.Directory]::CreateDirectory($taskOutput)
     foreach($taskBinary in $taskBinaries){

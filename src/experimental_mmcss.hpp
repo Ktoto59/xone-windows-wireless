@@ -77,9 +77,9 @@ inline const char *mmcss_mode_name(MmcssMode mode)noexcept{
     return mode==MmcssMode::off?"off":mode==MmcssMode::normal?"pro-audio-normal":mode==MmcssMode::session_high?"session-high":"invalid";
 }
 inline void journal_audio_profile_config()noexcept{
-    try{
+    if constexpr(runtime_logging)try{
         const auto config=experimental_audio_profile();
-        diagnostic("audio_profile_config",{{"profile_id",config.id()},{"session_mode",mmcss_mode_name(config.session)},
+        XONE_DIAGNOSTIC("audio_profile_config",{{"profile_id",config.id()},{"session_mode",mmcss_mode_name(config.session)},
             {"media_tx_mode",mmcss_mode_name(config.media_tx)},{"receiver_mode",mmcss_mode_name(config.receiver)},
             {"valid",config.session!=MmcssMode::invalid && config.media_tx!=MmcssMode::invalid && config.receiver!=MmcssMode::invalid}},
             config.session==MmcssMode::invalid || config.media_tx==MmcssMode::invalid || config.receiver==MmcssMode::invalid);
@@ -132,7 +132,7 @@ public:
 struct MmcssJournal {
     unsigned endpoint=0;
     void operator()(const char *phase,MmcssRole role,AVRT_PRIORITY priority,DWORD index,bool ok,DWORD error)const noexcept{
-        try{
+        if constexpr(runtime_logging)try{
             LARGE_INTEGER qpc{},frequency{};QueryPerformanceCounter(&qpc);QueryPerformanceFrequency(&frequency);
             Json fields={{"phase",phase},{"thread_role",role==MmcssRole::session?"Session/main":role==MmcssRole::media_tx?"Media TX":"Receiver"},
                 {"task","Pro Audio"},{"requested_priority",static_cast<int>(priority)},
@@ -141,7 +141,7 @@ struct MmcssJournal {
             if(role==MmcssRole::receiver){fields["endpoint"]=endpoint;fields["endpoint_hex"]=endpoint==0x84?"0x84":"0x85";fields["environment_variable"]="XONE_MMCSS_RX_MODE";}
             const auto config=experimental_audio_profile();
             if(config.profile!=-1){fields["profile_id"]=config.id();fields["environment_variable"]="XONE_AUDIO_PROFILE";}
-            diagnostic("experimental_mmcss",std::move(fields),!ok);
+            XONE_DIAGNOSTIC("experimental_mmcss",std::move(fields),!ok);
         }catch(...){} // Diagnostics must never terminate the audio worker.
     }
 };

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "runtime_log.hpp"
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -50,7 +51,7 @@ struct NativeAudioOutput::Impl {
                     if(p.empty() || p.size()>256 || std::find(p.begin(),p.end(),0)!=p.end())throw std::runtime_error("Invalid audio endpoint ID");
                     auto &id=m[1]?endpoints.capture:endpoints.render;id.assign(reinterpret_cast<const char *>(p.data()),p.size());
                     if(id.find_first_not_of("{}.0123456789abcdefABCDEF-")!=std::string::npos)throw std::runtime_error("Unexpected audio endpoint ID characters");
-                    std::cout<<"NATIVE AUDIO "<<(m[1]?"CAPTURE":"RENDER")<<" ID="<<id<<'\n';
+                    XONE_LOG(std::cout<<"NATIVE AUDIO "<<(m[1]?"CAPTURE":"RENDER")<<" ID="<<id<<'\n');
                 }else throw std::runtime_error("Unexpected audio host response");
             }
         }
@@ -79,7 +80,7 @@ void NativeAudioOutput::connect(uint8_t wcid,uint8_t client){
     if(!wcid || wcid>16 || client>15)throw std::runtime_error("Invalid native audio target");
     if(impl_->targets[wcid-1])return;
     auto target=std::make_unique<Impl::Target>(client);target->start();impl_->targets[wcid-1]=std::move(target);
-    std::cout<<"NATIVE AUDIO CONNECTED WCID="<<unsigned(wcid)<<" client="<<unsigned(client)<<" synthetic_parent=gamepad\n";
+    XONE_LOG(std::cout<<"NATIVE AUDIO CONNECTED WCID="<<unsigned(wcid)<<" client="<<unsigned(client)<<" synthetic_parent=gamepad\n");
 }
 void NativeAudioOutput::disconnect(uint8_t wcid){if(wcid && wcid<=16)impl_->targets[wcid-1].reset();}
 void NativeAudioOutput::capture(uint8_t wcid,uint8_t client,std::span<const uint8_t> pcm){

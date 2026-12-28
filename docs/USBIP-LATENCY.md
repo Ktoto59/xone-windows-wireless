@@ -4,6 +4,22 @@ The current runtime and background host are C++. USBip remains the virtual USB
 transport; this is not a claim that its kernel bus has been removed or that a
 particular end-to-end latency has been achieved.
 
+## Headset imports in 0.1.0
+
+The host requests `--receive-mode low-latency` for headset USB products
+`0B17` and `0B32`. It checks each new slot assignment, including reimports.
+The [upstream receive implementation](https://github.com/vadimgrn/usbip-win2/blob/v.0.9.8.1/drivers/ude/wsk_receive.cpp)
+uses a WSK event path with an intermediate buffer in this mode. This trades
+additional copying for less dependence on scheduling the dedicated receive
+thread. Driver, radio and application stalls can still interrupt playback.
+See [checking and changing the mode](TROUBLESHOOTING.md#headset-audio-under-cpu-load).
+
+The optimized Diagnostic build measures `RenderSubmitGap` between accepted
+nonempty submissions. `RenderRefillLate` measures lateness after a successful
+clean drain, starting at the later of completion and the next expected slot.
+A pause in the source can also produce a long interval. Neither counter alone
+proves loss or identifies its cause. Both are absent from Release.
+
 ## Runtime behavior
 
 - Each association owns separate USB/control/audio state and completion tokens.
@@ -12,10 +28,9 @@ particular end-to-end latency has been achieved.
 - Native render expires after 88 ms on the 2024 connector and 96 ms on the 2021
   connector. The 2024 bound includes the measured ten-request USB queue plus one
   block of dispatch margin; PCM storage capacity remains 32 one-ms frames.
-  The 2021 model has its own eight-millisecond clock. The experimental C++ 2024
-  candidate uses bounded RX-derived pacing and short timer prediction; Python
-  retains the previous RX-paced policy and 64-ms 2024 age limit. PCM frames expire individually in the
-  candidate. See [audio recovery](AUDIO-RECOVERY.md) for limits and test status.
+  The 2021 model has its own eight-millisecond clock. The C++ 2024 path
+  uses bounded RX-derived pacing, short timer prediction and individual PCM
+  expiry. Python retains the earlier RX-paced policy and 64-ms 2024 age limit.
 - Old-headset capture concealment ends after 128 ms without RF. It does not keep
   a lost radio session alive with unlimited fabricated samples.
 - Radio submission alternates between peers. USB success follows real physical

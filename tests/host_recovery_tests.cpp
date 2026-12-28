@@ -36,6 +36,52 @@ struct PeerHarness {
         peer.port=0;peer.generation=0;peer.ready=false;peer.import={};peer.retry.interrupted();
     }
 };
+void receive_mode_regressions(){
+    using Mode=xone::UsbReceiveMode;
+    const auto key="HeadsetUsbipReceiveMode";
+    const std::wstring base=L"-t 33400 attach -r 127.0.0.1 -b 1-1 --once --terse";
+    unsigned tested=0;
+    for(auto pid:{0x0b32,0x0b17,0x0b12}){
+        auto s=snapshot();s["Pid"]=pid;
+        for(auto config:{Json::object(),Json{{key,"low-latency"}},Json{{key,"zero-copy"}}}){
+            Peer peer{};peer.model.port=33400;
+            service_peer_snapshot(peer,s,Clock::time_point{}+1h,[&](Peer &p){
+                const bool audio=pid!=0x0b12;
+                const auto expected=!audio?base:
+                    base+(config.contains(key) && config.at(key)=="zero-copy"?L" --receive-mode zero-copy":L" --receive-mode low-latency");
+                require(p.model.audio==audio);
+                unsigned calls=0;
+                p.attach.attach(p.port,p.model.port,[&](const std::wstring &args,bool get_port,std::string *listing){
+                    ++calls;
+                    if(!get_port){require(calls==1 && args==L"port" && listing);*listing="";return 0;}
+                    require(calls==2 && args==expected && !listing);return 7;
+                },device_receive_mode(configured_headset_receive_mode(config),p.model));
+                require(calls==2 && p.port==7 && !p.attach.pending);++tested;
+            },[](Peer &){require(false);},[]{});
+        }
+    }
+    require(tested==9);
+    auto models=xone::appliance_devices(Json::object());
+    models[0].audio=false;
+    require(device_receive_mode(Mode::low_latency,models[0])==Mode::driver_default);
+    models[2].audio=true;
+    require(device_receive_mode(Mode::zero_copy,models[2])==Mode::driver_default);
+    for(const auto &value:Json::array({"",true,nullptr,"low-latency --stop-all",42,"LOW-LATENCY",Json::object()})){
+        const Json bad={{key,value}};
+        require(!expect_failure([&]{(void)configured_headset_receive_mode(bad);}).empty());
+    }
+    // A failed import can still leave a port. Keep reconciliation even with the new flag.
+    xone::UsbAttachRecovery attempt;int port=0;unsigned calls=0;
+    const auto failure=expect_failure([&]{
+        attempt.attach(port,33400,[&](const std::wstring &args,bool get_port,std::string *text){
+            ++calls;
+            if(get_port){require(calls==2 && args==base+L" --receive-mode low-latency");throw std::runtime_error("lost output");}
+            require(args==L"port" && text);*text=calls==1?"":listing(7,33400,"");return 0;
+        },Mode::low_latency);
+    });
+    require(failure=="lost output" && calls==3 && port==7 && !attempt.pending);
+    std::cout<<"PASS per-headset receive mode: 9 attach commands, 7 invalid values, recovery after partial import\n";
+}
 void lifecycle_regressions(){
     const auto t=Clock::time_point{}+1h;
     PeerHarness h;
@@ -201,7 +247,7 @@ int wmain(int argc,wchar_t **argv){try{
         }
         Sleep(INFINITE);return 0;
     }
-    lifecycle_regressions();attach_regressions();attach_process_regressions(exe);
+    receive_mode_regressions();lifecycle_regressions();attach_regressions();attach_process_regressions(exe);
     using xone::UsbPortOwner;
     require(xone::usb_port_owner("",7,33400,"XONE")==UsbPortOwner::absent);
     // Real host attach uses no serial override. CLI metadata is empty while

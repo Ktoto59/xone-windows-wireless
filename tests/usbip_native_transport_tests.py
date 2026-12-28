@@ -35,7 +35,7 @@ def submit(seq, direction, endpoint, data=b'', length=None, setup=bytes(8), iso=
                            struct.pack('!IIII', offset, count, 0, 0) for offset, count in iso)
 
 
-class NativeTransportTests(unittest.TestCase):
+class NativeTransportCase(unittest.TestCase):
     def start(self, pid, status=None):
         with socket.socket() as reserve:
             reserve.bind(('127.0.0.1', 0))
@@ -72,6 +72,8 @@ class NativeTransportTests(unittest.TestCase):
         sock.sendall(wire[3:])
         return sock
 
+
+class NativeTransportTests(NativeTransportCase):
     def test_all_profiles_match_python_and_exclusive_import(self):
         for pid, name in [('0b32', 'headset'), ('0b17', 'headset'), ('0b12', 'controller')]:
             with self.subTest(pid=pid):
@@ -201,6 +203,21 @@ class NativeTransportTests(unittest.TestCase):
         wait_for(lambda value: not value['UsbImported'] and value['UsbClosed'] == 1)
         self.stop()
 
+    def test_worker_shutdown_ends_the_import_even_with_an_open_peer(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        status = Path(directory.name)/'status.json'
+        self.start('0b32', status)
+        owner = self.connect(0x8003)
+        self.assertEqual(exact(owner, 320)[:8], bytes.fromhex('0111000300000000'))
+        self.stop()
+        final = json.loads(status.read_text(encoding='utf-8'))
+        self.assertFalse(final['RadioConnected'])
+        self.assertFalse(final['Ready'])
+        self.assertFalse(final['UsbImported'])
+        self.assertEqual(final['UsbImports'], 1)
+        self.assertEqual(final['UsbClosed'], 0)
+
     def test_failed_control_recovers_usb_and_publishes_progress(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -301,6 +318,8 @@ class NativeTransportTests(unittest.TestCase):
         if telemetry['AudioTelemetryEnabled']:
             for stage in ('SessionToCoreMailbox', 'CoreMailboxToDispatch'):
                 self.assertEqual(telemetry['SchedulingDelays'][stage]['Count'], 2)
+            for stage in ('RenderSubmitGap', 'RenderRefillLate'):
+                self.assertEqual(telemetry['SchedulingDelays'][stage]['Count'], 0)
         else:
             for field in ('SchedulingDelays', 'AudioTxPackets', 'RenderPcmCompletedFrames'):
                 self.assertNotIn(field, telemetry)

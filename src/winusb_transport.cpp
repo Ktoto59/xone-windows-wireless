@@ -32,7 +32,7 @@ std::string win_error(DWORD error) {
     return "Windows error " + std::to_string(error) + ": " + result;
 }
 static std::string transfer_error(const char *operation,uint8_t pipe,size_t requested,DWORD error) {
-    diagnostic("usb_transfer_error",{{"operation",operation},{"endpoint",pipe},{"requested",requested},{"win32_error",error}},true);
+    XONE_DIAGNOSTIC("usb_transfer_error",{{"operation",operation},{"endpoint",pipe},{"requested",requested},{"win32_error",error}},true);
     SYSTEMTIME now{};GetSystemTime(&now);
     std::ostringstream message;
     message<<operation<<": "<<win_error(error)<<" [endpoint=0x"<<std::hex<<std::setw(2)<<std::setfill('0')<<unsigned(pipe)<<std::dec
@@ -153,30 +153,32 @@ bool WinUsbTransport::set_timeout(uint8_t pipe,unsigned timeout) {
     });
 }
 int WinUsbTransport::control_callback(void *context,u8 request,u8 type,u16 value,u16 index,void *data,u16 size,unsigned timeout) {
-    const auto started=std::chrono::steady_clock::now();
+    const auto started=runtime_logging?std::chrono::steady_clock::now():std::chrono::steady_clock::time_point{};
     auto &self=*static_cast<WinUsbTransport *>(context);
-    if (!self.set_timeout(0,timeout)){const auto error=GetLastError();std::cerr<<transfer_error("Control timeout policy",0,size,error)<<'\n';return -EREMOTEIO;}
+    if (!self.set_timeout(0,timeout)){const auto error=GetLastError();XONE_LOG(std::cerr<<transfer_error("Control timeout policy",0,size,error)<<'\n');return -EREMOTEIO;}
     WINUSB_SETUP_PACKET setup{type,request,value,index,size};
     ULONG transferred=0;
     if (!WinUsb_ControlTransfer(self.usb_,setup,static_cast<PUCHAR>(data),size,&transferred,nullptr)) {
         const DWORD error=GetLastError();
-        std::cerr << transfer_error("Control transfer",0,size,error) << '\n'; return -EREMOTEIO;
+        XONE_LOG(std::cerr << transfer_error("Control transfer",0,size,error) << '\n'); return -EREMOTEIO;
     }
-    if(diagnostic_verbose)diagnostic("usb_control",{{"request",request},{"type",type},{"requested",size},{"actual",transferred},{"elapsed_us",std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-started).count()}});
+    if(diagnostic_verbose)XONE_DIAGNOSTIC("usb_control",{{"request",request},{"type",type},{"requested",size},{"actual",transferred},{"elapsed_us",std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-started).count()}});
     return static_cast<int>(transferred);
 }
 int WinUsbTransport::bulk_callback(void *context,u8 pipe,void *data,int size,int *actual,unsigned timeout) {
-    const auto started=std::chrono::steady_clock::now();
+    const auto started=runtime_logging?std::chrono::steady_clock::now():std::chrono::steady_clock::time_point{};
     auto &self=*static_cast<WinUsbTransport *>(context);
     std::lock_guard lock(self.write_mutex_);
     ULONG transferred=0;
-    if (!self.set_timeout(pipe,timeout)){const auto error=GetLastError();std::cerr<<transfer_error("Write timeout policy",pipe,static_cast<size_t>(size),error)<<'\n';return -EREMOTEIO;}
+    if (!self.set_timeout(pipe,timeout)){const auto error=GetLastError();XONE_LOG(std::cerr<<transfer_error("Write timeout policy",pipe,static_cast<size_t>(size),error)<<'\n');return -EREMOTEIO;}
     if (!WinUsb_WritePipe(self.usb_,pipe,static_cast<PUCHAR>(data),static_cast<ULONG>(size),&transferred,nullptr)) {
         const DWORD error=GetLastError();
-        std::cerr << transfer_error("Bulk write",pipe,static_cast<size_t>(size),error) << '\n'; return -EREMOTEIO;
+        XONE_LOG(std::cerr << transfer_error("Bulk write",pipe,static_cast<size_t>(size),error) << '\n'); return -EREMOTEIO;
     }
-    const auto elapsed=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-started).count();
-    if(diagnostic_verbose || elapsed>8000 || transferred!=static_cast<ULONG>(size))diagnostic("usb_write",{{"endpoint",pipe},{"requested",size},{"actual",transferred},{"elapsed_us",elapsed}},elapsed>8000 || transferred!=static_cast<ULONG>(size));
+    if constexpr(runtime_logging){
+        const auto elapsed=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-started).count();
+        if(diagnostic_verbose || elapsed>8000 || transferred!=static_cast<ULONG>(size))XONE_DIAGNOSTIC("usb_write",{{"endpoint",pipe},{"requested",size},{"actual",transferred},{"elapsed_us",elapsed}},elapsed>8000 || transferred!=static_cast<ULONG>(size));
+    }
     *actual=static_cast<int>(transferred); return 0;
 }
 UsbTransmitResult WinUsbTransport::write_async(std::span<const uint8_t> packet,std::stop_token stop,std::chrono::steady_clock::time_point deadline){
@@ -223,7 +225,7 @@ bool WinUsbTransport::prepare_idle_power(const DeviceInfo &device){
     if(!WinUsb_GetDescriptor(usb_,USB_CONFIGURATION_DESCRIPTOR_TYPE,0,0,reinterpret_cast<PUCHAR>(&config),sizeof(config),&actual))
         throw std::runtime_error(transfer_error("Configuration descriptor",0,sizeof(config),GetLastError()));
     if(actual!=sizeof(config) || !(config.bmAttributes&0x20)){
-        diagnostic("idle_power_unavailable",{{"reason","USB remote wake is not advertised"}},true);return false;
+        XONE_DIAGNOSTIC("idle_power_unavailable",{{"reason","USB remote wake is not advertised"}},true);return false;
     }
     InfoSet devices{SetupDiGetClassDevsW(nullptr,nullptr,nullptr,DIGCF_PRESENT|DIGCF_ALLCLASSES)};
     SP_DEVINFO_DATA info{};info.cbSize=sizeof(info);
@@ -238,7 +240,7 @@ bool WinUsbTransport::prepare_idle_power(const DeviceInfo &device){
         RegCloseKey(key);
     }
     if(!enabled || ignore_wake){
-        diagnostic("idle_power_unavailable",{{"reason","Adapter requires wake-capable idle configuration; run Set-AdapterIdlePower.ps1"},{"key_error",key_error},{"idle_enabled",enabled},{"ignore_wake",ignore_wake}},true);return false;
+        XONE_DIAGNOSTIC("idle_power_unavailable",{{"reason","Adapter requires wake-capable idle configuration; run Set-AdapterIdlePower.ps1"},{"key_error",key_error},{"idle_enabled",enabled},{"ignore_wake",ignore_wake}},true);return false;
     }
     UCHAR suspend=FALSE;
     if(!WinUsb_SetPowerPolicy(usb_,AUTO_SUSPEND,sizeof(suspend),&suspend))throw std::runtime_error("Disable USB autosuspend: "+win_error(GetLastError()));
@@ -246,14 +248,14 @@ bool WinUsbTransport::prepare_idle_power(const DeviceInfo &device){
     if(!WinUsb_SetPowerPolicy(usb_,SUSPEND_DELAY,sizeof(delay),&delay))throw std::runtime_error("USB suspend delay: "+win_error(GetLastError()));
     idle_power_ready_=true;
     power_devices_=devices.value;devices.value=INVALID_HANDLE_VALUE;power_info_=info;
-    diagnostic("idle_power_ready",{{"usb_suspend_delay_ms",delay},{"remote_wake",true}});
+    XONE_DIAGNOSTIC("idle_power_ready",{{"usb_suspend_delay_ms",delay},{"remote_wake",true}});
     return true;
 }
 void WinUsbTransport::auto_suspend(bool enabled){
     if(!idle_power_ready_)throw std::runtime_error("USB idle power is not prepared");
     UCHAR value=enabled?TRUE:FALSE;
     if(!WinUsb_SetPowerPolicy(usb_,AUTO_SUSPEND,sizeof(value),&value)){
-        const auto error=GetLastError();diagnostic("usb_power_policy_failed",{{"enable",enabled},{"win32_error",error}},true);
+        const auto error=GetLastError();XONE_DIAGNOSTIC("usb_power_policy_failed",{{"enable",enabled},{"win32_error",error}},true);
         throw std::runtime_error("USB autosuspend: "+win_error(error));
     }
     idle_seen_low_power_=false;
@@ -266,7 +268,7 @@ bool WinUsbTransport::idle_wake_observed(){
     // any packet; normal MAC routing must then be restored to receive association.
     if(!SetupDiGetDeviceRegistryPropertyW(power_devices_,&power_info_,SPDRP_DEVICE_POWER_DATA,&type,reinterpret_cast<PBYTE>(&power),sizeof(power),&actual) || actual<sizeof(power)){
         const auto error=GetLastError();power_observation_failed_=true;
-        diagnostic("usb_power_observation_failed",{{"win32_error",error}},true);return false;
+        XONE_DIAGNOSTIC("usb_power_observation_failed",{{"win32_error",error}},true);return false;
     }
     if(power.PD_MostRecentPowerState==PowerDeviceD1 || power.PD_MostRecentPowerState==PowerDeviceD2 || power.PD_MostRecentPowerState==PowerDeviceD3)idle_seen_low_power_=true;
     return idle_seen_low_power_ && power.PD_MostRecentPowerState==PowerDeviceD0;

@@ -46,20 +46,21 @@ yet a demonstrated fix for audible micro interruptions.
 
 ## Files and compatibility
 
-The experimental [audio recovery candidate](AUDIO-RECOVERY.md) preserves fresh
-PCM during expiry and bounds timer prediction/catch-up after worker stalls. Its
-additional counters use the same memory publisher; receiver behavior still
-requires hardware validation.
+After an expired request completes locally, the USB worker wakes itself to
+deliver pending replies even on an otherwise idle socket. A final disconnected
+snapshot clears `UsbImported`. The host exposes `RequestedHeadsetReceiveMode`.
+Use `usbip.exe port` to confirm the actual import.
 
 Configuration and firmware are read during startup. Newly learned pairing
 metadata stays in RAM during operation and is saved after radio shutdown. Runtime
-state and counters disappear on process exit. Installer/removal results remain
-on disk; legacy Python/debug sessions may explicitly request file captures.
+state and counters disappear on process exit. The wizard uses temporary replies.
+Persistent files include configuration, pairing, adapter and recovery state.
 
-The RC.8 release profile disables lifecycle and error journals, periodic health
-files, AudioTrace and packet tracing. Development builds can write journals.
-Explicit development `--status-file`/`--stop-file` remain supported, but the native host
-does not pass them. Legacy installed versions retain their file-based controls;
+Release and Diagnostic omit runtime log formatting and writers, periodic console
+flushes, crash-stack files, packet tracing and AudioTrace. Diagnostic adds
+in-memory timing counters. Only the development command line accepts `--verbose`,
+`--capture` and `--status-file`. The native host uses memory IPC for status and stop.
+Legacy installed versions retain their file-based controls.
 the setup helpers select the memory protocol only when the built runtime provides
 its `outputs/runtime-capabilities.json` marker. That marker is static build
 metadata, not a periodically updated runtime state file.

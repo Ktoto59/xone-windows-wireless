@@ -53,6 +53,13 @@ the default endpoint, and the bridge does not duplicate one application to both
 headsets automatically. Select audio destinations in Windows or the application.
 Controller audio-jack streaming is unsupported.
 
+The 0.1.0 low-latency headset receive mode was trialed under CPU load on
+the 2024 headset with the slim adapter. The 2021 headset shares the default
+and has software coverage. Sustained CPU saturation, long microphone sessions,
+shader compilation, multiple simultaneous devices and wake from sleep can
+behave differently. See [headset audio under CPU load](TROUBLESHOOTING.md#headset-audio-under-cpu-load)
+for the compatibility option.
+
 Xbox Accessories detection and some settings have worked; firmware updating and
 full feature equivalence are not supported. A **Connected** battery label can
 appear instead of a wireless battery indicator. Other firmware versions/settings

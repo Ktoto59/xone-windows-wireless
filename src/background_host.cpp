@@ -205,9 +205,21 @@ struct Window {
 };
 bool healthy(const std::wstring &id){DEVINST node=0;ULONG status=0,problem=0;return CM_Locate_DevNodeW(&node,const_cast<PWSTR>(id.c_str()),CM_LOCATE_DEVNODE_NORMAL)==CR_SUCCESS && CM_Get_DevNode_Status(&status,&problem,node,0)==CR_SUCCESS && (status&DN_STARTED) && !(status&DN_HAS_PROBLEM);}
 struct Peer {xone::ApplianceDevice model;int port=0;uint64_t generation=0;bool ready=false;Clock::time_point attached_at{};xone::PeerRecoveryBackoff retry;std::string error;xone::UsbImportRecovery import;xone::UsbAttachRecovery attach;};
+// Only pass fixed arguments to USBip. A missing setting also upgrades older installations.
+xone::UsbReceiveMode configured_headset_receive_mode(const Json &config){
+    using Mode=xone::UsbReceiveMode;
+    const auto value=config.find("HeadsetUsbipReceiveMode");
+    if(value==config.end() || *value=="low-latency")return Mode::low_latency;
+    if(*value=="zero-copy")return Mode::zero_copy;
+    throw std::runtime_error("HeadsetUsbipReceiveMode must be zero-copy or low-latency");
+}
+// Slots are reusable. Choose by the model from the current RF snapshot on every import.
+xone::UsbReceiveMode device_receive_mode(xone::UsbReceiveMode requested,const xone::ApplianceDevice &model){
+    return model.audio && (model.pid==0x0b17 || model.pid==0x0b32)?requested:xone::UsbReceiveMode::driver_default;
+}
 void peer_failed(Peer &p,const std::string &error,Clock::time_point now){
     p.retry.failed(now);p.ready=false;p.error=error;
-    xone::diagnostic("slot_retry",{{"slot",p.model.name},{"error",error},{"attempt",p.retry.failures()},{"retry_seconds",p.retry.delay().count()}},true);
+    XONE_DIAGNOSTIC("slot_retry",{{"slot",p.model.name},{"error",error},{"attempt",p.retry.failures()},{"retry_seconds",p.retry.delay().count()}},true);
 }
 // Shared by the host and fault-injection tests; callbacks replace only the OS
 // boundary. Normal lifecycle changes never enter the exception/failure path.
@@ -222,7 +234,7 @@ void service_peer_snapshot(Peer &p,const Json &s,Clock::time_point now,Attach at
     if(p.port){
         const auto reason=p.import.detach_reason(ready,recovery,generation,p.generation,s.value("UsbImported",false),known_import,s.value("SnapshotSequence",uint64_t(0)),s.value("UsbImports",uint64_t(0)),s.value("UsbClosed",uint64_t(0)),now,s.value("AssociationId",uint64_t(0)),s.value("PublishedTickMs",uint64_t(0)));
         if(reason!=xone::UsbDetachReason::none){
-            xone::diagnostic("usb_reimport_required",{{"slot",p.model.name},{"port",p.port},{"reason",xone::usb_detach_name(reason)},{"generation",generation},{"previous_generation",p.generation}},xone::usb_detach_failed(reason));
+            XONE_DIAGNOSTIC("usb_reimport_required",{{"slot",p.model.name},{"port",p.port},{"reason",xone::usb_detach_name(reason)},{"generation",generation},{"previous_generation",p.generation}},xone::usb_detach_failed(reason));
             // Invalidate before cleanup, so a throwing detach is retried even
             // if the RF snapshot later disappears or becomes healthy again.
             p.generation=0;p.ready=false;p.retry.interrupted();detach(p);
@@ -245,6 +257,7 @@ void service_peer_snapshot(Peer &p,const Json &s,Clock::time_point now,Attach at
     if(p.retry.observe_healthy(p.port && p.import.seen_import && ready && !recovery && known_import && s.value("UsbImported",false),now))p.error.clear();
 }
 class Host {
+    xone::UsbReceiveMode headset_mode_;
     std::array<Peer,8> peers_;Json config_,previous_state_;Child radio_;std::wstring adapter_;Window window_;
     xone::RuntimeState memory_{root,true};Json registry_;bool registry_dirty_=false;
     Clock::time_point adapter_check_{};xone::RadioRestartBackoff radio_retry_;std::string retry_reason_;
@@ -256,9 +269,10 @@ class Host {
         Json status={{"Phase",phase},{"Error",error.empty()?Json(nullptr):Json(error)},{"Process",me_},{"WorkerActive",radio_.alive()},{"RadioActive",radio_.alive()},{"DevicesReady",ready},{"Devices",devices},{"AudioSelected",false},{"RetryCount",radio_retry_.failures()},{"RetryDelaySeconds",radio_retry_.delay().count()},{"LastRadioExit",last_radio_exit_},{"Backend","cpp-headless"},{"CleanupErrors",cleanup_errors_}};
         status["RuntimeVersion"]=XONE_VERSION;
         status["HostVersion"]=XONE_VERSION;
+        status["RequestedHeadsetReceiveMode"]=headset_mode_==xone::UsbReceiveMode::low_latency?"low-latency":"zero-copy";
         status["AudioTelemetryEnabled"]=bool(XONE_ENABLE_AUDIO_TELEMETRY);
         if(status==previous_state_)return;
-        xone::diagnostic("host_state",{{"phase",phase},{"error",error},{"ready",ready},{"last_radio_exit",last_radio_exit_}},!error.empty());
+        XONE_DIAGNOSTIC("host_state",{{"phase",phase},{"error",error},{"ready",ready},{"last_radio_exit",last_radio_exit_}},!error.empty());
         if(!memory_.publish(xone::RuntimeState::host,status.dump()))return;
         Json running={{"Running",radio_.alive()},{"FallbackOutput","none"},{"NativeController",true},{"NewHeadsetOnly",false},{"BridgeBackend","cpp"},{"Worker",me_},{"Radio",radio_.process.value?identity(radio_.process.value,radio_.pid):Json(nullptr)},{"Devices",devices},{"Error",status["Error"]}};
         running["RuntimeVersion"]=XONE_VERSION;
@@ -277,13 +291,13 @@ class Host {
             usbip(args,false,captured,deadline,stopping?nullptr:memory_.stop_event());
         },[&](const std::string &error){
             if(cleanup_errors_.size()<64)cleanup_errors_.push_back({{"Resource",peer.model.name},{"Error",error}});
-            xone::diagnostic("usb_detach_failed",{{"slot",peer.model.name},{"port",peer.port},{"error",error}},true);
+            XONE_DIAGNOSTIC("usb_detach_failed",{{"slot",peer.model.name},{"port",peer.port},{"error",error}},true);
         });
         peer.port=0;peer.import={};peer.retry.interrupted();
     }
     void stop_radio(){
         radio_retry_.stopped();cleanup_errors_=Json::array();
-        xone::diagnostic("radio_stop_requested");
+        XONE_DIAGNOSTIC("radio_stop_requested");
         auto cleanup_deadline=Clock::time_point::max();
         xone::stop_owned_radio(peers_,[&]{
             if(radio_.alive()){memory_.request_radio_stop();WaitForSingleObject(radio_.process.value,8000);}
@@ -292,7 +306,7 @@ class Host {
             detach(p,std::min(cleanup_deadline,Clock::now()+std::chrono::seconds(2)),true);
         },[&](const std::string &resource,const std::string &error){
             cleanup_errors_.push_back({{"Resource",resource},{"Error",error}});
-            xone::diagnostic("radio_cleanup_failed",{{"resource",resource},{"error",error}},true);
+            XONE_DIAGNOSTIC("radio_cleanup_failed",{{"resource",resource},{"error",error}},true);
         });
     }
     void save_devices(){
@@ -305,7 +319,7 @@ class Host {
         registry_dirty_|=changed;
     }
     void start_radio(){
-        xone::diagnostic("radio_start_requested");
+        XONE_DIAGNOSTIC("radio_start_requested");
         memory_.clear_radio();for(auto &p:peers_){p.ready=false;p.generation=0;p.retry.interrupted();}
         std::wstring arguments=L"run --output usb-gip --native-usb --usb-auto-slots 8 --usb-gip-port 33400 --seconds 0 --instance "+quote(adapter_)+L" --firmware "+quote((work/L"firmware/FW_ACC_00U.bin").wstring())+L" --runtime-root "+quote(root.wstring());
         if(!config_.value("IdlePowerEnabled",true))arguments+=L" --no-idle-power";
@@ -313,11 +327,12 @@ class Host {
     }
     void failed_radio(std::string reason){
         retry_reason_=std::move(reason);radio_retry_.failed(Clock::now());
-        xone::diagnostic("radio_retry_scheduled",{{"reason",retry_reason_},{"failures",radio_retry_.failures()},{"delay_seconds",radio_retry_.delay().count()}},true);
+        XONE_DIAGNOSTIC("radio_retry_scheduled",{{"reason",retry_reason_},{"failures",radio_retry_.failures()},{"delay_seconds",radio_retry_.delay().count()}},true);
     }
 public:
     explicit Host(const std::wstring &selected={}){
         config_=read(root/L"config/devices.local.json");
+        headset_mode_=configured_headset_receive_mode(config_);
         // CreateProcessW inherits this host's environment on every radio restart.
         xone::inherit_configured_audio_profile(config_);
         registry_=read(root/L"config/paired-devices.local.json");
@@ -330,7 +345,7 @@ public:
         // Change notifications own the idle wait. No console or UI is shown.
         while(!memory_.stopped()){
             window_.pump();try{
-                if(resumed){xone::diagnostic("power_resume");stop_radio();resumed=false;}
+                if(resumed){XONE_DIAGNOSTIC("power_resume");stop_radio();resumed=false;}
                 if(hardware_changed || (!radio_.alive() && Clock::now()>=adapter_check_)){
                     hardware_changed=false;adapter_check_=Clock::now()+std::chrono::seconds(30);
                     const auto devices=xone::adapters();
@@ -342,7 +357,7 @@ public:
                         else {if(found!=devices.end()){found=devices.end();break;}found=d;}
                     }
                     if(found!=devices.end() && healthy(found->instance))adapter_=found->instance;else adapter_.clear();
-                    if(adapter_.empty() && radio_.alive()){xone::diagnostic("adapter_unavailable",{},true);failed_radio("Adapter disconnected; waiting before radio restart");stop_radio();}
+                    if(adapter_.empty() && radio_.alive()){XONE_DIAGNOSTIC("adapter_unavailable",{},true);failed_radio("Adapter disconnected; waiting before radio restart");stop_radio();}
                 }
                 if(!radio_.alive()){
                     if(radio_.process.value){GetExitCodeProcess(radio_.process.value,&last_radio_exit_);failed_radio("Radio exited with code "+std::to_string(last_radio_exit_));stop_radio();}
@@ -350,7 +365,7 @@ public:
                     else if(!radio_retry_.ready(Clock::now()))state("Retrying",retry_reason_);
                     else if(!fs::exists(work/L"firmware/FW_ACC_00U.bin"))state("SetupRequired","Adapter firmware is missing");else start_radio();
                 }else{
-                    if(radio_retry_.observe_running(Clock::now()))xone::diagnostic("radio_recovery_stable");
+                    if(radio_retry_.observe_running(Clock::now()))XONE_DIAGNOSTIC("radio_recovery_stable");
                     xone::service_peers(peers_,[&](Peer &p){
                         window_.pump();if(memory_.stopped() || resumed || !p.retry.ready(Clock::now()))return;
                         if(p.attach.pending || (p.port && !p.generation))detach(p); // retry failed cleanup even before RF reconnect
@@ -362,7 +377,7 @@ public:
                             const auto deadline=Clock::now()+std::chrono::seconds(15);
                             peer.attach.attach(peer.port,peer.model.port,[&](const std::wstring &args,bool get_port,std::string *captured){
                                 return usbip(args,get_port,captured,deadline,memory_.stop_event());
-                            });
+                            },device_receive_mode(headset_mode_,peer.model));
                             peer.attached_at=Clock::now();peer.import.begin(s.value("SnapshotSequence",uint64_t(0)),s.value("UsbImports",uint64_t(0)),s.value("UsbClosed",uint64_t(0)),peer.attached_at,s.value("AssociationId",uint64_t(0)),GetTickCount64());
                         },[&](Peer &peer){detach(peer);},[&]{save_devices();});
                     },[&](Peer &p,const std::string &error){peer_failed(p,error,Clock::now());});
@@ -370,12 +385,12 @@ public:
                     // Connecting another peer must not change global defaults.
                     state(std::any_of(peers_.begin(),peers_.end(),[](const auto &p){return p.ready && p.port!=0;})?"DevicesReady":"WaitingForDevices");
                 }
-            }catch(const std::exception &e){xone::diagnostic("host_retry",{{"error",e.what()}},true);if(!radio_.alive())failed_radio(e.what());state("Retrying",e.what());}
+            }catch(const std::exception &e){XONE_DIAGNOSTIC("host_retry",{{"error",e.what()}},true);if(!radio_.alive())failed_radio(e.what());state("Retrying",e.what());}
             HANDLE waits[3]{memory_.stop_event(),memory_.changed_event(),nullptr};DWORD count=2;if(radio_.alive())waits[count++]=radio_.process.value;
             (void)MsgWaitForMultipleObjects(count,waits,FALSE,2000,QS_ALLINPUT);
         }
         stop_radio();state("Stopped");
-        if(registry_dirty_)try{write(root/L"config/paired-devices.local.json",registry_);}catch(const std::exception &e){xone::diagnostic("pairing_metadata_save_failed",{{"error",e.what()}},true);}
+        if(registry_dirty_)try{write(root/L"config/paired-devices.local.json",registry_);}catch(const std::exception &e){(void)e;XONE_DIAGNOSTIC("pairing_metadata_save_failed",{{"error",e.what()}},true);}
     }
 };
 int main_host(std::wstring_view argument){
@@ -399,11 +414,11 @@ int main_host(std::wstring_view argument){
     }
     if(argument==L"--validate-config"){
         const auto config=read(root/L"config/devices.local.json");
-        xone::appliance_devices(config);xone::configured_audio_profile(config);return 0;
+        xone::appliance_devices(config);xone::configured_audio_profile(config);configured_headset_receive_mode(config);return 0;
     }
     Handle setup_gate(OpenMutexW(SYNCHRONIZE,FALSE,L"Global\\xone-windows-wireless-setup"));
     if(setup_gate.value || GetLastError()!=ERROR_FILE_NOT_FOUND)return 1;
-    xone::initialize_diagnostics("host",root/L"work/diagnostics/cpp");
+    XONE_LOG(xone::initialize_diagnostics("host",root/L"work/diagnostics/cpp"));
     const auto selected=xone::background_adapter_option(argument);
     uint64_t hash=1469598103934665603ULL;for(auto c:root.wstring()){hash^=static_cast<uint64_t>(std::towlower(c));hash*=1099511628211ULL;}
     const auto name=L"Local\\xone-headless-"+std::to_wstring(hash);Handle mutex(CreateMutexW(nullptr,TRUE,name.c_str()));if(!mutex.value)throw std::runtime_error("Cannot own background session");if(GetLastError()==ERROR_ALREADY_EXISTS)return 0;
@@ -411,4 +426,4 @@ int main_host(std::wstring_view argument){
     struct Com{~Com(){CoUninitialize();}} com;Host host(selected);host.run();ReleaseMutex(mutex.value);return 0;
 }
 }
-int WINAPI wWinMain(HINSTANCE,HINSTANCE,LPWSTR arguments,int){try{return main_host(arguments?arguments:L"");}catch(const std::exception &e){xone::diagnostic("host_failed",{{"error",e.what()}},true);return 1;}}
+int WINAPI wWinMain(HINSTANCE,HINSTANCE,LPWSTR arguments,int){try{return main_host(arguments?arguments:L"");}catch(const std::exception &e){(void)e;XONE_DIAGNOSTIC("host_failed",{{"error",e.what()}},true);return 1;}}

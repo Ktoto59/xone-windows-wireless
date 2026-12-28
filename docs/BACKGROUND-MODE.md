@@ -45,8 +45,8 @@ USB session cannot complete requests in the new one.
 
 Expired media is a local per-ISO loss, preserving the request's frame number;
 it does not trigger RF/USB recovery. Fatal physical WinUSB failures still leave
-the radio process and reach host retry, with the original error in the C++
-anomaly journal. These distinctions do not establish the cause of historical
+the radio process and reach host retry. Current status is available from RAM.
+Only development builds can write an anomaly journal. These distinctions do not establish the cause of historical
 adapter error 31 or prove hardware recovery without physical testing.
 
 To stop this installation from PowerShell:

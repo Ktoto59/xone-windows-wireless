@@ -27,6 +27,8 @@ link /nologo build\native_route_recovery_tests.obj build\usbip_native_output.obj
 if errorlevel 1 exit /b 1
 link /nologo build\usbip_native_server_probe.obj build\usbip_native_output.obj build\usbip_native_core.obj build\usbip_native_codec.obj build\gip_link.obj build\protocol.obj ws2_32.lib avrt.lib /out:outputs\usbip-native-server-probe.exe
 if errorlevel 1 exit /b 1
+cl /nologo /DXONE_ENABLE_AUDIO_TELEMETRY=1 /DXONE_TEST_NATIVE_EXPIRY /DXONE_NATIVE_USB /std:c++20 /EHsc /O2 /W4 /WX /utf-8 /I src src\usbip_native_output.cpp build\usbip_native_server_probe.obj build\usbip_native_core.obj build\usbip_native_codec.obj build\gip_link.obj build\protocol.obj /Fobuild\usbip_expiry_output.obj /Feoutputs\usbip-native-expiry-probe.exe /link ws2_32.lib avrt.lib
+if errorlevel 1 exit /b 1
 link /nologo build\latest_snapshot_tests.obj /out:outputs\latest-snapshot-tests.exe
 if errorlevel 1 exit /b 1
 link /nologo build\native_multi_route_probe.obj build\usbip_native_output.obj build\usbip_native_core.obj build\usbip_native_codec.obj build\gip_link.obj build\protocol.obj ws2_32.lib avrt.lib /out:outputs\native-multi-route-probe.exe

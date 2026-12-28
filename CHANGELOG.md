@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.0
+
+- Use USB/IP `low-latency` for supported headset imports with the existing
+  P3 scheduler. Controllers keep the driver default. Save a `zero-copy`
+  override independently of the scheduling profile.
+- Wake the USB worker when an expired request creates more work. Report a
+  closed import in the last disconnected snapshot.
+- Expose the requested receive mode in live status. Diagnostic builds also
+  measure gaps between render submissions and late refills after a clean drain.
+- Remove runtime log formatting, periodic console flushes, capture options,
+  crash-stack files and maintenance transcripts from the public package.
+- Show adapter-specific setup instructions. Defer launch for a required
+  reconnect, reboot or an upgrade in Microsoft driver mode.
+- Preserve audio and idle power settings during manual device enrollment.
+  Avoid MSVC heap exhaustion when initializing large audio trace rings.
+
+See the [stable release notes](docs/releases/RELEASE-0.1.0.md).
+
 ## 0.1.0-rc.8.3
 
 - Promotes the event-driven audio path, pooled WinUSB reads with depth four

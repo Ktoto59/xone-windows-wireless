@@ -12,10 +12,16 @@ device retains its Windows identity and two same-model devices remain distinct.
 This is generated locally, not a hard-coded developer allowlist.
 
 `config/*.local.json` can contain pairing addresses and installation ownership.
-`work/` can contain USB instance IDs, process ownership, local paths, lifecycle
-snapshots, verified RAM firmware and stock-driver recovery metadata. Normal audio
-operation does not record microphone/playback samples or packet captures. Optional
-development captures and crash diagnostics can expose additional local details.
+`work/` can contain USB instance IDs, local paths, verified RAM firmware,
+adapter state and stock-driver recovery data. Keep the original driver backup.
+
+The 0.1.0 release has no application logs, packet capture, audio recording or
+crash-stack writer. The host publishes current state in session-local memory.
+Setup displays errors on screen and exchanges temporary replies with its helpers.
+The Start and Stop shortcuts consume their driver-operation replies and remove
+them. These actions do not start PowerShell transcripts. Older files from prior
+installations are left alone. Windows and third-party components have their own
+logging policies. Development builds can explicitly enable additional diagnostics.
 
 These directories are ignored by Git and excluded from release packages. Keep
 them private. Do not copy another computer's adapter binding backup into your

@@ -122,7 +122,7 @@ sequenceDiagram
     device->>radio: RF association and initial GIP identity
     radio->>route: Select model and create native route
     route-->>host: Publish slot state through shared memory
-    host->>bus: USBip attach to local route
+    host->>bus: USBip attach (low-latency for headsets by default)
     bus->>route: Import and USB descriptor requests
     route-->>bus: Model descriptors and import replies
     bus->>windows: Enumerate virtual USB device
@@ -206,8 +206,8 @@ These are application queues, not additional physical USB endpoints or parallel
 writes. Reliable means no silent media-style eviction or expiry: capacity and
 transport failures are explicit errors, not a promise of delivery through a
 failed adapter. Commands are not blindly replayed; protocol/Windows sequencing
-still owns acknowledgements and retries. Queue-pressure drops are logged with
-counts at most once per second, not once per microphone packet.
+still owns acknowledgements and retries. The public build keeps current device
+status in memory. Only development builds can log queue-pressure drops.
 
 Malformed radio GIP framing is rejected before dispatching any packet from that
 transfer. The associated WCID's `MalformedGipPackets` status counter increases;

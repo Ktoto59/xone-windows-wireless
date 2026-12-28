@@ -48,6 +48,7 @@ public:
         uint64_t pcm_last_enqueued=0,pcm_gap_frames=0,pcm_order_errors=0;
         RenderTxBlock render_tx_block;
         RenderClockBlock render_clock_block;
+        SchedulingDelay render_submit_gap,render_refill_late;
         std::array<uint64_t,7> render_send_gaps{}; // <4, <7, <=9, <=12, <=20, <=32, >32 ms
         )
     };
@@ -88,6 +89,7 @@ private:
     Clock::time_point radio_last_{},render_deadline_{};
     XONE_AUDIO_TELEMETRY(
         Clock::time_point render_last_enqueued_{},render_clock_block_start_{};
+        Clock::time_point render_last_submit_{},render_refill_due_{};
         std::chrono::nanoseconds render_clock_block_period_{};
     )
     RadioRenderTiming render_timing_;

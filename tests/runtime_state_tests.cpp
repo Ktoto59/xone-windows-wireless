@@ -56,7 +56,7 @@ int wmain(int argc,wchar_t **argv){try{
     if(argc==3 && std::wstring_view(argv[1])==L"--serve"){
         RuntimeState memory(argv[2],true);
         const auto identity=process_identity(GetCurrentProcess(),GetCurrentProcessId());
-        memory.publish(RuntimeState::host,Json({{"Phase","Testing"},{"Process",identity}}).dump());
+        memory.publish(RuntimeState::host,Json({{"Phase","Testing"},{"Process",identity},{"RequestedHeadsetReceiveMode","low-latency"}}).dump());
         memory.publish(RuntimeState::running,Json({{"Running",true},{"Worker",identity},{"Radio",identity}}).dump());
         const auto now=GetTickCount64();
         Json audio_schedule={{"RadioPid",GetCurrentProcessId()},{"PublishedTickMs",now},
@@ -64,7 +64,8 @@ int wmain(int argc,wchar_t **argv){try{
             {"Rx",{{"0x84",{{"Depth",4},{"SubmissionErrors",0}}}}}};
         Json controller={{"Wcid",1},{"SessionGeneration",5},{"Mac","fixture-mac"}};
         Json slot={{"RadioPid",GetCurrentProcessId()},{"Wcid",1},{"AssociationId",2},{"Generation",3},{"PublishedTickMs",now},
-            {"VirtualSerial","fixture-private"}};
+            {"RadioConnected",false},{"RadioAssociated",false},{"Ready",false},{"UsbImported",false},
+            {"RecoveryRequired",false},{"AudioLayoutSupported",true},{"VirtualSerial","fixture-private"}};
         XONE_AUDIO_TELEMETRY(
             audio_schedule["TxMediaQueueDrops"]=0;
             audio_schedule["Delays"]={{"CoreToSession",{{"Count",10},{"MaxUs",8000},{"Over1ms",4}}}};

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include "appliance_config.hpp"
+#include "runtime_log.hpp"
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -19,6 +20,12 @@
 #include <thread>
 
 namespace xone {
+#ifdef XONE_DISABLE_DIAGNOSTICS
+inline constexpr bool diagnostic_verbose=false;
+inline constexpr auto diagnostic_journal=nullptr;
+inline void initialize_diagnostics(const std::string &,const std::filesystem::path & = {})noexcept{}
+inline void diagnostic(const char *,Json = {},bool = false)noexcept{}
+#else
 // Bounded queues, independent anomaly capacity, no filesystem IO on producers.
 // The detached slow-writer fallback owns shared state, never a destroyed object.
 class DiagnosticJournal {
@@ -117,9 +124,6 @@ inline constexpr bool diagnostic_verbose=false;
 inline bool diagnostic_verbose=false;
 #endif
 inline void initialize_diagnostics(const std::string &role,const std::filesystem::path &directory={})noexcept{
-#ifdef XONE_DISABLE_DIAGNOSTICS
-    (void)role;(void)directory;
-#else
     try{
         if(diagnostic_journal)return;
         wchar_t configured[32768]{};const auto size=GetEnvironmentVariableW(L"XONE_CPP_LOG_DIR",configured,32768);
@@ -135,9 +139,9 @@ inline void initialize_diagnostics(const std::string &role,const std::filesystem
         diagnostic_journal=std::make_unique<DiagnosticJournal>(path,role,DiagnosticJournal::Limits{});
         diagnostic_journal->event("process_started",{{"verbose",diagnostic_verbose}});
     }catch(...){}
-#endif
 }
 inline void diagnostic(const char *operation,Json fields={},bool anomaly=false)noexcept{
     if(diagnostic_journal)diagnostic_journal->event(operation,std::move(fields),anomaly);
 }
+#endif
 }

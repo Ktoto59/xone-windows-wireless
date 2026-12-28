@@ -40,9 +40,9 @@ if not defined XONE_APPLIANCE_VERSION exit /b 1
 if not defined XONE_APPLIANCE_COMMIT exit /b 1
 rc /nologo /d XONE_BUILD_PROFILE=\"%XONE_APPLIANCE_PROFILE%\" /d XONE_BUILD_COMMIT=\"%XONE_APPLIANCE_COMMIT%\" /i assets\branding /fo %XONE_APPLIANCE_BUILD%\app.res assets\branding\app.rc
 if errorlevel 1 exit /b 1
-cl /nologo /TC /std:c11 /O2 /W3 /wd4244 /wd4267 /D_CRT_SECURE_NO_WARNINGS /c src\mt76\mt76.c /Fo%XONE_APPLIANCE_BUILD%\mt76.obj
+cl /nologo /TC /std:c11 /O2 %XONE_APPLIANCE_DIAGNOSTICS% /W3 /wd4244 /wd4267 /D_CRT_SECURE_NO_WARNINGS /c src\mt76\mt76.c /Fo%XONE_APPLIANCE_BUILD%\mt76.obj
 if errorlevel 1 exit /b 1
-cl /nologo /TC /std:c11 /O2 /W4 /WX /c src\platform\xone_compat.c /Fo%XONE_APPLIANCE_BUILD%\xone_compat.obj
+cl /nologo /TC /std:c11 /O2 %XONE_APPLIANCE_DIAGNOSTICS% /W4 /WX /c src\platform\xone_compat.c /Fo%XONE_APPLIANCE_BUILD%\xone_compat.obj
 if errorlevel 1 exit /b 1
 cl /nologo /std:c++20 /EHsc /O2 /DNDEBUG /W4 /WX /utf-8 %XONE_APPLIANCE_DIAGNOSTICS% %XONE_APPLIANCE_RELEASE% /D XONE_NATIVE_USB /I third_party\vigem\include /c src\winusb_transport.cpp src\protocol.cpp src\gip_link.cpp src\auth.cpp src\session.cpp src\raw_gip.cpp src\input_mapping.cpp src\vigem_output.cpp src\native_gip_output.cpp src\native_audio_output.cpp src\usbip_native_codec.cpp src\usbip_native_core.cpp src\usbip_native_output.cpp src\main.cpp /Fo%XONE_APPLIANCE_BUILD%\
 if errorlevel 1 exit /b 1
@@ -106,5 +106,5 @@ cl /nologo /std:c++20 /EHsc /O2 /W4 /WX /utf-8 %XONE_APPLIANCE_RELEASE% /I src t
 if errorlevel 1 exit /b 1
 "%XONE_APPLIANCE_OUTPUT%\audio-profile-tests.exe"
 if errorlevel 1 exit /b 1
-> "%XONE_APPLIANCE_OUTPUT%\runtime-capabilities.json" echo {"Version":%XONE_APPLIANCE_VERSION%,"BaseCommit":"%XONE_APPLIANCE_COMMIT%","RuntimeState":"memory-v1","DefaultAudioProfile":"%XONE_APPLIANCE_DEFAULT%","PacketTrace":%XONE_APPLIANCE_TRACES%,"AudioTrace":%XONE_APPLIANCE_TRACES%,"DiagnosticJournal":%XONE_APPLIANCE_TRACES%,"AudioTelemetryEnabled":%XONE_APPLIANCE_TELEMETRY%}
+> "%XONE_APPLIANCE_OUTPUT%\runtime-capabilities.json" echo {"Version":%XONE_APPLIANCE_VERSION%,"BaseCommit":"%XONE_APPLIANCE_COMMIT%","RuntimeState":"memory-v1","DefaultAudioProfile":"%XONE_APPLIANCE_DEFAULT%","DefaultHeadsetReceiveMode":"low-latency","PacketTrace":%XONE_APPLIANCE_TRACES%,"AudioTrace":%XONE_APPLIANCE_TRACES%,"DiagnosticJournal":%XONE_APPLIANCE_TRACES%,"AudioTelemetryEnabled":%XONE_APPLIANCE_TELEMETRY%}
 exit /b 0

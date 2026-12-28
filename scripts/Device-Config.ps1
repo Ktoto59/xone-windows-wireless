@@ -52,6 +52,11 @@ function Read-XoneDeviceConfig([string]$Path,[switch]$AllowEmpty){
     if(-not [IO.File]::Exists($Path)){throw 'Create config/devices.local.json first; see README.md and config/devices.example.json.'}
     $taskConfig=[IO.File]::ReadAllText($Path) | ConvertFrom-Json
     if($taskConfig.Version -ne 1){throw 'Unsupported device configuration version.'}
+    if($taskConfig.PSObject.Properties['HeadsetUsbipReceiveMode'] -and
+       ($taskConfig.HeadsetUsbipReceiveMode -isnot [string] -or
+        $taskConfig.HeadsetUsbipReceiveMode -cnotin @('low-latency','zero-copy'))){
+        throw 'HeadsetUsbipReceiveMode must be low-latency or zero-copy.'
+    }
     $taskEntries=@($taskConfig.Devices)
     if(($taskEntries.Count -lt 1 -and -not $AllowEmpty) -or $taskEntries.Count -gt 3){throw 'Configure between one and three radio devices.'}
     $taskNames=@{};$taskMacs=@{};$taskProfiles=@{};$taskIndex=0;$taskDevices=@()
@@ -63,7 +68,7 @@ function Read-XoneDeviceConfig([string]$Path,[switch]$AllowEmpty){
         if($taskName -notmatch '^[a-z][a-z0-9-]{0,23}$' -or $taskNames.ContainsKey($taskName)){throw 'Each device needs a unique lowercase name (letters, digits, hyphens).'}
         if($taskMac -notmatch '^[0-9a-f]{12}$' -or ((-not $taskAutomatic -or $taskMac -ne '000000000000') -and ($taskMac -eq '000000000000' -or $taskMacs.ContainsKey($taskMac)))){throw 'Each device needs a unique six-byte radio MAC address.'}
         if($taskProfile -notin @('headset-0b32-usb.json','headset-0b17-usb.json','controller-0b12-usb.json')){throw 'Only the three captured device profiles are supported.'}
-        if($taskProfiles.ContainsKey($taskProfile)){throw 'This preview supports one device per profile; duplicate virtual serials are not supported.'}
+        if($taskProfiles.ContainsKey($taskProfile)){throw 'Manual configuration supports one device per profile. Duplicate virtual serials are not supported.'}
         $taskProfiles[$taskProfile]=$true
         $taskNames[$taskName]=$true;$taskMacs[$taskMac]=$true
         $taskDevices+=@{Name=$taskName;Mac=$taskMac;ProfileName=$taskProfile;Audio=$taskProfile.StartsWith('headset-');UsbPort=(33240+2*$taskIndex);RadioPort=(33241+2*$taskIndex);StatusName=('usb-gip-'+$taskName+'-radio-status.json')}

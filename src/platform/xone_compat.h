@@ -71,9 +71,14 @@ int request_firmware(const struct firmware **, const char *, struct device *);
 void release_firmware(const struct firmware *);
 void msleep(unsigned);
 void usleep_range(unsigned, unsigned);
+#ifdef XONE_DISABLE_DIAGNOSTICS
+#define dev_dbg(...) ((void)0)
+#define dev_err(...) ((void)0)
+#else
 void xone_log(struct device *, bool error, const char *, ...);
 #define dev_dbg(dev,...) xone_log(dev,false,__VA_ARGS__)
 #define dev_err(dev,...) xone_log(dev,true,__VA_ARGS__)
+#endif
 
 struct sk_buff { u8 *base; u8 *data; size_t capacity; unsigned len; };
 struct sk_buff *alloc_skb(size_t, gfp_t);

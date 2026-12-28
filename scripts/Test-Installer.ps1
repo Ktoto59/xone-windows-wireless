@@ -20,8 +20,9 @@ if($taskManifest.MicrosoftDriversIncluded -ne $false -or $taskManifest.FirmwareI
    @(Get-ChildItem -LiteralPath $taskStage -Recurse -File -Filter '*.cab').Count){throw 'Microsoft driver or firmware payload in public package'}
 $taskCapabilities=Get-Content -LiteralPath (Join-Path $taskStage 'outputs/runtime-capabilities.json') -Raw | ConvertFrom-Json
 if($taskCapabilities.DefaultAudioProfile -ne 'P3' -or $taskCapabilities.PacketTrace -ne $false -or
+   $taskCapabilities.DefaultHeadsetReceiveMode -cne 'low-latency' -or $taskCapabilities.AudioTelemetryEnabled -ne $false -or
    $taskCapabilities.AudioTrace -ne $false -or $taskCapabilities.DiagnosticJournal -ne $false){
-    throw 'Expected P3 production binaries with journals and traces disabled'
+    throw 'Expected P3 + low-latency production binaries with telemetry, journals and traces disabled'
 }
 if(@(Get-ChildItem -LiteralPath (Join-Path $taskStage 'outputs') -File -Filter '*.exe').Count -ne 3){throw 'Unexpected runtime executable count'}
 Get-ChildItem -LiteralPath (Join-Path $taskStage 'scripts') -Filter '*.ps1' | ForEach-Object {
@@ -105,6 +106,18 @@ foreach($taskCase in $taskCases){
     if($taskRegistered.SmokeStartup -ne $taskCase.Startup -or $taskRegistered.SmokeStartRequested -ne $taskCase.StartNow){throw 'Independent startup options were ignored or lost on upgrade'}
     Assert-SmokePrivateFiles
 }
+$taskState=Join-Path $taskInstall 'work/setup-ConfigureStartup.json.state.txt'
+foreach($outcome in @('stock','reconnect','ready')){
+    [IO.File]::WriteAllText($taskState,$outcome,[Text.Encoding]::ASCII)
+    $taskProcess=Start-Process -FilePath $taskInstaller -ArgumentList ('/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /DIR="'+$taskInstall+'" /TASKS="autostart,startnow"') -WindowStyle Hidden -PassThru -Wait
+    if($taskProcess.ExitCode -ne 0){throw ('Smoke adapter outcome failed: '+$outcome)}
+    $taskRegistered=Get-ItemProperty -LiteralPath $taskKey
+    if($taskRegistered.SmokeStartup -ne 'on' -or $taskRegistered.SmokeStartRequested -ne [int]($outcome -eq 'ready')){
+        throw ('Start-now did not respect adapter state: '+$outcome)
+    }
+    Assert-SmokePrivateFiles
+}
+[IO.File]::Delete($taskState)
 foreach($path in @($taskPartialFile,$taskMissingFile)){
     $relative=$path.Substring($taskInstall.Length+1)
     if((Get-FileHash -LiteralPath $path).Hash -ne (Get-FileHash -LiteralPath (Join-Path $taskStage $relative)).Hash){throw 'Retry did not repair the partial payload'}
@@ -122,4 +135,4 @@ foreach($relative in @('work/driver-backup','work','config')){[IO.Directory]::De
 [IO.Directory]::Delete($taskInstall)
 $taskResult=@{Passed=$true;HardwareHooksExecuted=$false;Version=$taskManifest.Version;PayloadHashesChecked=$taskManifest.Files.Count;InstallPath=$taskInstall;CheckedUtc=[datetime]::UtcNow.ToString('o')}
 $taskResult | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $taskOutput 'result.json')
-Write-Output 'PASS payload hashes/privacy, blocked upgrade before file copies, retry over partial payload, startup choices, private file preservation and removal; hardware hooks intentionally not executed'
+Write-Output 'PASS payload hashes/privacy, blocked upgrade, repair, startup choices, stock/reconnect/ready states, private file preservation and removal. Hardware hooks disabled.'

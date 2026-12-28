@@ -1,6 +1,6 @@
 # Install, upgrade and remove
 
-Download Setup from the [RC.7 release](https://github.com/Ktoto59/xone-windows-wireless/releases/tag/v0.1.0-rc.7)
+Download [Setup for Windows 11 x64](https://github.com/Ktoto59/xone-windows-wireless/releases/download/v0.1.0/xone-windows-wireless-0.1.0-Setup-x64.exe)
 or [build it from source](INSTALLER.md). Use Setup-x64.exe to register the
 application and prepare the adapter. The runtime ZIP is for manual deployment.
 
@@ -26,12 +26,14 @@ to WinUSB; its stock wireless driver does not run alongside it.
 ## Installation and pairing
 
 1. Connect the adapter and stop a development bridge running from another folder.
-2. Run `xone-windows-wireless-<version>-Setup-x64.exe` as your normal Windows
+2. Run `xone-windows-wireless-0.1.0-Setup-x64.exe` as your normal Windows
    user. Approve the separate administrator prompt for setup.
 3. Allow dependency preparation to finish. Setup downloads and installs missing
    Microsoft adapter drivers, verified RAM firmware and signed USBip automatically.
    You do not need to install Xbox Accessories, Python or Visual C++ separately. First-time USBip installation can
-   briefly restart USB hubs. Restart Windows if requested.
+   briefly restart USB hubs. Restart Windows if requested. If Setup asks you to
+   reconnect, unplug the adapter, plug it back into the same USB port, then
+   choose **Start xone Wireless** from the Start menu.
 4. Turn on your devices. For a device not already paired with this adapter,
    activate pairing on the device and briefly press the adapter's pairing button.
 5. Choose the desired headset output/input in Windows or your application's audio
@@ -45,7 +47,11 @@ audio devices; playing one application in both requires audio routing by the
 application/Windows tools and is not automatic duplication by this bridge.
 
 Setup remembers its independent start-now and sign-in startup selections on
-upgrade. A required reboot defers startup. P6 is the built-in audio profile.
+upgrade. A required reboot or reconnect defers startup. The default is
+**P3 + USB/IP low-latency** for supported headsets. A controller keeps the USBip
+default. Existing explicit settings are preserved. See
+[headset audio under CPU load](TROUBLESHOOTING.md#headset-audio-under-cpu-load)
+for the compatibility setting and a way to check the active port.
 
 The invisible C++ host runs in the installing user's session.
 It does not run before sign-in. No Python, persistent PowerShell, control panel,
@@ -90,7 +96,8 @@ from the Windows Driver Store, restoration stages the verified original backup.
 2. Keep a private copy of the installed `config` directory, `work/binding-state.json`
    and its original driver backup. Preserve any separate Preview pairing file
    if you paired additional devices while testing.
-3. Compare the Setup SHA-256 with the release checksum file. Run Setup as the
+3. Compare the Setup SHA-256 with [the published checksums](https://github.com/Ktoto59/xone-windows-wireless/releases/download/v0.1.0/SHA256SUMS-0.1.0.txt).
+   Run Setup as the
    same Windows user and use the existing installation directory. Upgrade in
    place. Setup stops its own host, keeps pairing and settings, and validates
    recovery data. An already valid WinUSB binding needs no rebind or restart.
@@ -117,13 +124,12 @@ or adopted by this installation is left as it was.
 ## Files and validation
 
 Default directory: `%LOCALAPPDATA%\Programs\xone-windows-wireless`.
-Private settings are under `config/*.local.json`; setup results and driver recovery
-data remain under `work/`. Current native runtime status/counters use shared memory
+Private settings are under `config/*.local.json`. Adapter state and driver recovery
+data remain under `work/`. Current native runtime status and counters use shared memory
 and events, with no periodic state-file writes. Query the running installation with
-`scripts/Get-ControllerStatus.ps1 -Json`. RC.8 production builds keep live
-diagnostics in shared memory. Do not publish complete `work/` or `config/`
-directories: they can contain addresses, instance IDs and local paths. Normal
-operation records no audio.
+`scripts/Get-ControllerStatus.ps1 -Json`. The release does not write application
+logs or capture audio. The installer shows failures on screen. Keep `work/` and
+`config/` private because they may contain addresses, instance IDs and local paths.
 
 Hardware validation is limited to one development PC. Compilation and runtime tests do
 not establish fresh-PC installation, hardware restoration on every PC, long-term

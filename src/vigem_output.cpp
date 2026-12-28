@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "runtime_log.hpp"
 // ViGEm IOCTL protocol follows ViGEmClient (MIT); see third_party/vigem/LICENSE.
 #include "winusb_transport.hpp"
 #include <setupapi.h>
@@ -74,7 +75,7 @@ struct VigemOutput::Impl {
         const auto serial=targets[wcid-1]->serial;targets[wcid-1].reset();
         VIGEM_UNPLUG_TARGET unplug{};VIGEM_UNPLUG_TARGET_INIT(&unplug,serial);
         checked(ioctl(bus.value,IOCTL_VIGEM_UNPLUG_TARGET,&unplug,sizeof(unplug)),"Remove virtual controller");
-        std::cout<<"VIRTUAL DISCONNECTED WCID="<<unsigned(wcid)<<"\n";
+        XONE_LOG(std::cout<<"VIRTUAL DISCONNECTED WCID="<<unsigned(wcid)<<"\n");
     }
     ~Impl(){for(uint8_t w=1;w<=16;++w)try{remove(w);}catch(...){} }
 };
@@ -100,7 +101,7 @@ void VigemOutput::connect(uint8_t wcid) {
         checked(ioctl(impl_->bus.value,IOCTL_XUSB_GET_USER_INDEX,&index,sizeof(index),&index,sizeof(index)),"Read XInput slot");
         if(index.UserIndex>3)throw std::runtime_error("All four XInput slots occupied");
         target->user_index=index.UserIndex;
-        std::cout<<"VIRTUAL CONNECTED WCID="<<unsigned(wcid)<<" XInput="<<index.UserIndex<<" serial="<<target->serial<<"\n";
+        XONE_LOG(std::cout<<"VIRTUAL CONNECTED WCID="<<unsigned(wcid)<<" XInput="<<index.UserIndex<<" serial="<<target->serial<<"\n");
         auto *state=target.get();auto *owner=impl_.get();
         target->thread=std::jthread([state,owner] {
             try {

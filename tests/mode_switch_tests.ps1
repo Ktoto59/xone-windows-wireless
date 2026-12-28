@@ -32,7 +32,11 @@ function Start-Process {param($FilePath,$ArgumentList,$WorkingDirectory,$Verb,$W
     $target=if($ArgumentList.Contains('-Action SwitchToBridge')){'Bridge'}else{'Stock'}
     $resultPath=Join-Path $fixture ('work/mode-'+$target+'.json')
     if($modeMock.Approval -eq 'Missing'){return @{ExitCode=0}}
-    if($modeMock.Approval -eq 'Failure'){Write-XoneJson $resultPath @{Success=$false;Error='Simulated driver failure'};return @{ExitCode=1}}
+    if($modeMock.Approval -eq 'Failure'){
+        Write-XoneJson $resultPath @{Success=$false;Error='Simulated driver failure'}
+        [IO.File]::WriteAllText($resultPath+'.error.txt','fixture')
+        return @{ExitCode=1}
+    }
     if($modeMock.Approval -eq 'WrongDriver'){Write-XoneJson $resultPath @{Success=$true;AdapterMode=@{Changed=$true;RestartRequired=$false;ReconnectRequired=$false}};return @{ExitCode=0}}
     $value=Set-XoneAdapterMode $fixture $target $adapterId
     Write-XoneJson $resultPath @{Success=$true;AdapterMode=$value}
@@ -63,6 +67,7 @@ $global:modeMock.Calls.Add(('Task:'+ $Mode + ':' + [bool]$NoStart))
     Check (-not $result.Changed -and ($modeMock.Calls -join ',') -eq 'Task:Disable:False') 'Repeated Stop rebound the adapter or asked for UAC'
     $modeMock.Calls.Clear();$result=Invoke-XoneModeSwitch $fixture Start
     Check ($result.Mode -eq 'Bridge' -and $result.Changed -and $modeMock.Service -eq 'WinUSB') 'Start failed to select WinUSB'
+    Check (-not [IO.File]::Exists((Join-Path $fixture 'work/mode-Bridge.json'))) 'Successful driver operation left a reply'
     Check (($modeMock.Calls -join ',') -eq 'UAC,Stop,Bind,Restart,Task:Enable:True,Task:Start:False') 'Start launched before driver verification or lost startup preference'
     $modeMock.Calls.Clear();$result=Invoke-XoneModeSwitch $fixture Start
     Check (-not $result.Changed -and -not $modeMock.Calls.Contains('UAC') -and -not $modeMock.Calls.Contains('Bind')) 'Repeated Start rebound the adapter or requested elevation'
@@ -76,7 +81,7 @@ $global:modeMock.Calls.Add(('Task:'+ $Mode + ':' + [bool]$NoStart))
         Write-XoneJson (Join-Path $fixture 'work/mode-Bridge.json') @{Success=$true;AdapterMode=@{Changed=$true}}
         Reject {Invoke-XoneModeSwitch $fixture Start} ('Approval failure accepted: '+$approval)
         Check (-not $modeMock.Calls.Contains('Task:Start:False')) 'Approval failure started the bridge'
-        if($approval -in @('Cancel','Missing')){Check (-not [IO.File]::Exists((Join-Path $fixture 'work/mode-Bridge.json'))) 'Stale successful result survived failed approval'}
+        Check (-not @(Get-ChildItem -LiteralPath (Join-Path $fixture 'work') -Filter 'mode-Bridge.json*').Count) 'Driver operation left a reply or error'
     }
     $modeMock.Service='WinUSB';$modeMock.Approval='Cancel';$modeMock.Calls.Clear()
     Reject {Invoke-XoneModeSwitch $fixture Stop} 'Cancelled Stop returned success'

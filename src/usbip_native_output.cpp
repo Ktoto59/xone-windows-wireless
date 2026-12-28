@@ -125,13 +125,17 @@ struct NativeUsbOutput::Impl {
             sockaddr_in local{};local.sin_family=AF_INET;local.sin_addr.s_addr=htonl(INADDR_LOOPBACK);local.sin_port=htons(port);
             if(bind(listener,reinterpret_cast<sockaddr *>(&local),sizeof(local)) || listen(listener,16) || WSAEventSelect(listener,accept_event,FD_ACCEPT|FD_CLOSE))throw usbip::Error("Cannot bind local USB port");
             if(!status.empty()){
+#ifdef XONE_DISABLE_DIAGNOSTICS
+                throw usbip::Error("Use memory status with this build");
+#else
                 const auto path=std::filesystem::path(status),temporary=std::filesystem::path(status+L".tmp");
                 status_writer=std::make_unique<LatestSnapshot>([path,temporary](const std::string &text){
                     SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
-                    {std::ofstream out(temporary,std::ios::binary|std::ios::trunc);if(!out || !out.write(text.data(),static_cast<std::streamsize>(text.size()))){diagnostic("status_write_failed",{},true);return;}}
+                    {std::ofstream out(temporary,std::ios::binary|std::ios::trunc);if(!out || !out.write(text.data(),static_cast<std::streamsize>(text.size()))){XONE_DIAGNOSTIC("status_write_failed",{},true);return;}}
                     for(unsigned attempt=0;attempt<20;++attempt){if(MoveFileExW(temporary.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING))return;std::this_thread::sleep_for(std::chrono::milliseconds(10));}
-                    diagnostic("status_replace_failed",{},true);
+                    XONE_DIAGNOSTIC("status_replace_failed",{},true);
                 });
+#endif
             }
             thread=std::thread([this]{run();});
         }catch(...){release();throw;}
@@ -142,7 +146,7 @@ struct NativeUsbOutput::Impl {
     void report_mailbox_drops(size_t high_water){
         const auto total=mailbox_dropped.load();const auto now=usbip::Core::Clock::now();
         if(total!=reported_mailbox_drops && now-mailbox_reported_at>=std::chrono::seconds(1)){
-            diagnostic("mailbox_audio_dropped",{{"association",association_id},{"count",total-reported_mailbox_drops},{"total",total},{"control_high_water",high_water}},true);
+            XONE_DIAGNOSTIC("mailbox_audio_dropped",{{"association",association_id},{"count",total-reported_mailbox_drops},{"total",total},{"control_high_water",high_water}},true);
             reported_mailbox_drops=total;mailbox_reported_at=now;
         }
     }
@@ -155,14 +159,17 @@ struct NativeUsbOutput::Impl {
         try{inbox.push(std::move(m),media,wcid,arrived);}
         catch(const std::overflow_error &){
             const auto queued=inbox.reliable_size();lock.unlock();
-            diagnostic("control_mailbox_overflow",{{"association",association_id},{"queued",queued}},true);throw;
+            XONE_DIAGNOSTIC("control_mailbox_overflow",{{"association",association_id},{"queued",queued}},true);throw;
         }
         XONE_AUDIO_TELEMETRY(mailbox_dropped=inbox.dropped_media();)
         SetEvent(wake);
     }
     void publish(bool connected=true){
         if(!status_writer && !state_sink)return;const auto &s=core.stats();const auto now=usbip::Core::Clock::now();
-        const auto current_life=std::tuple{connected,s.wcid,s.generation,peer_error,address_revision.load(),imported!=nullptr,usb_closed,last_usb_error,s.recovery_required};
+        // On teardown clients live until the worker has exited. The final
+        // snapshot must not advertise a usable import during this interval.
+        const bool live_import=connected && imported!=nullptr;
+        const auto current_life=std::tuple{connected,s.wcid,s.generation,peer_error,address_revision.load(),live_import,usb_closed,last_usb_error,s.recovery_required};
         if(published_life==current_life && now-last_status<std::chrono::seconds(2))return;
         Json worker={{"ThreadId",worker_tid},{"RequestedTask",mmcss_requested?Json("Pro Audio"):Json(nullptr)},
             {"RequestedPriority",nullptr},{"Registered",mmcss},{"RegistrationError",mmcss_error},{"PrioritySet",nullptr},
@@ -173,7 +180,7 @@ struct NativeUsbOutput::Impl {
             worker["Iterations"]=worker_iterations;
             const auto &init=core.initialization();const auto progress=core.progress();
         )
-        std::ostringstream json;json<<std::boolalpha<<"{\"Pid\":"<<product<<",\"Connector\":\""<<device_connector(product).name<<"\",\"UsbImported\":"<<(imported!=nullptr)<<",\"VirtualSerial\":\""<<profile.virtual_serial<<"\",\"AssociationId\":"<<association_id<<",\"RadioConnected\":"<<connected<<",\"Ready\":"<<(connected && core.ready())<<",\"Wcid\":"<<unsigned(s.wcid)<<",\"Generation\":"<<(association_id*100+s.generation)
+        std::ostringstream json;json<<std::boolalpha<<"{\"Pid\":"<<product<<",\"Connector\":\""<<device_connector(product).name<<"\",\"UsbImported\":"<<live_import<<",\"VirtualSerial\":\""<<profile.virtual_serial<<"\",\"AssociationId\":"<<association_id<<",\"RadioConnected\":"<<connected<<",\"Ready\":"<<(connected && core.ready())<<",\"Wcid\":"<<unsigned(s.wcid)<<",\"Generation\":"<<(association_id*100+s.generation)
             <<",\"Backend\":\"cpp\",\"PeerProtocolError\":"<<peer_error<<",\"Mac\":\"";
         {std::lock_guard lock(mutex);constexpr char hex[]="0123456789abcdef";for(auto b:mac)json<<hex[b>>4]<<hex[b&15];}
         json<<"\",\"UsbClosed\":"<<usb_closed<<",\"LastUsbError\":"<<Json(last_usb_error).dump();
@@ -194,7 +201,8 @@ struct NativeUsbOutput::Impl {
             <<",\"WorkerCpu100ns\":"<<cpu_100ns.value_or(0)<<",\"WorkerIterations\":"<<worker_iterations<<",\"MaxMailboxDelayUs\":"<<max_mailbox_delay_us<<",\"MaxRadioBatchUs\":"<<max_radio_batch_us<<",\"MaxSocketDispatchUs\":"<<max_socket_dispatch_us
             <<",\"UsbInitialization\":{\"Configurations\":"<<init.configurations<<",\"Interfaces\":"<<init.interfaces<<",\"InterruptIn\":"<<init.irq_in<<",\"InterruptOut\":"<<init.irq_out<<",\"InterruptDelivered\":"<<init.irq_delivered<<",\"Capture\":"<<init.capture<<",\"Render\":"<<init.render<<",\"GipCommands\":"<<init.commands<<'}';
         if(diagnostics || state_sink){
-        const Json delays={{"SessionToCoreMailbox",session_to_mailbox.json()},{"CoreMailboxToDispatch",mailbox_to_dispatch.json()}};
+        const Json delays={{"SessionToCoreMailbox",session_to_mailbox.json()},{"CoreMailboxToDispatch",mailbox_to_dispatch.json()},
+            {"RenderSubmitGap",s.render_submit_gap.json()},{"RenderRefillLate",s.render_refill_late.json()}};
         json<<",\"SchedulingDelays\":"<<delays.dump()
             <<",\"RenderBlockedByTx\":"<<s.render_tx_block.json().dump()<<",\"RenderWaitingForRxClock\":"<<s.render_clock_block.json().dump()
             <<",\"RxPackets\":"<<s.rx<<",\"TxPackets\":"<<s.tx
@@ -214,7 +222,8 @@ struct NativeUsbOutput::Impl {
         )
         json<<'}';
         if(state_sink && !state_sink(json.str(),published_life!=current_life))return;
-        if(status_writer)status_writer->publish(json.str());published_life=current_life;last_status=now;
+        if constexpr(runtime_logging)if(status_writer)status_writer->publish(json.str());
+        published_life=current_life;last_status=now;
     }
     void parse(Client &c){
         constexpr unsigned request_budget=32;
@@ -231,7 +240,7 @@ struct NativeUsbOutput::Impl {
                 if(input.size()<32)return;const std::array<uint8_t,32> bus{'1','-','1'};
                 const bool ok=core.associated() && !imported && std::equal(bus.begin(),bus.end(),input.begin());c.consume(32);c.send(import_header(ok));
                 if(!ok){c.phase=3;return;}core.imported();imported=&c;c.phase=2;c.send(profile.metadata());
-                diagnostic("usb_imported",{{"association",association_id},{"wcid",core.stats().wcid},{"generation",core.stats().generation}});
+                XONE_DIAGNOSTIC("usb_imported",{{"association",association_id},{"wcid",core.stats().wcid},{"generation",core.stats().generation}});
             }else if(c.phase==2){
                 auto parsed=usbip::request(input);if(!parsed)return;
                 c.consume(parsed->second);core.submit(std::move(parsed->first));
@@ -241,13 +250,19 @@ struct NativeUsbOutput::Impl {
     }
     void client_error(Client &c,const usbip::Error &e){
         last_usb_error=e.what();
-        diagnostic("usb_client_error",{{"association",association_id},{"error",last_usb_error}},true);
+        XONE_DIAGNOSTIC("usb_client_error",{{"association",association_id},{"error",last_usb_error}},true);
         c.dead=true;
     }
     void service(){
         streaming_audio=audio && core.ready() && core.stats().layout;
         if(imported && !imported->dead){for(auto &reply:core.replies())imported->send(std::move(reply));}else core.replies();
         auto requests=core.outbound();
+#if defined(XONE_TEST_NATIVE_EXPIRY) && !defined(NDEBUG)
+        // The dedicated loopback probe stalls after Core admission, before the
+        // TX lock. No further input should be required to complete this URB.
+        for(const auto &r:requests)if(r.audio)
+            std::this_thread::sleep_until(r.media_deadline+std::chrono::milliseconds(1));
+#endif
         std::vector<RawGipTransmit> expired;
         bool notify=false;
         {std::unique_lock lock(mutex);
@@ -262,7 +277,7 @@ struct NativeUsbOutput::Impl {
                         ++render;
                     }else if(control++>=128){
                         lock.unlock();
-                        diagnostic("control_tx_queue_overflow",{{"association",association_id}},true);throw usbip::Error("Native radio control TX queue overflow");
+                        XONE_DIAGNOSTIC("control_tx_queue_overflow",{{"association",association_id}},true);throw usbip::Error("Native radio control TX queue overflow");
                     }
                     tx.push_back(std::move(request));
                 }
@@ -271,11 +286,14 @@ struct NativeUsbOutput::Impl {
         }
         if(notify && session_wake)session_wake->notify();
         for(const auto &request:expired){core.note_native_rejection(request.token);core.complete(request.wcid,request.token,-18);}
+        // complete() can queue both replies and new work after the drains
+        // above. Run another pass even if there is no new RX or socket event.
+        if(!expired.empty())SetEvent(wake);
         const auto now=usbip::Core::Clock::now();
         // A live USB interrupt URB may wait indefinitely on an idle device.
         // Limit only incomplete imports; TCP close and RF generation own lifetime.
         for(auto &c:clients){if(c->phase!=2 && now-c->last>std::chrono::seconds(5))c->dead=true;if(c->progress.stalled(now)){c->dead=true;last_usb_error="USB response write stalled";}if(c->phase==2 && !c->unread().empty() && now-c->last>std::chrono::seconds(15)){c->dead=true;last_usb_error="Incomplete USB request timed out";}if(!c->dead)c->flush();}
-        std::erase_if(clients,[&](const auto &c){if(!c->dead)return false;if(c.get()==imported){++usb_closed;diagnostic("usb_import_closed",{{"association",association_id},{"wcid",core.stats().wcid},{"count",usb_closed}},core.associated());core.detached();imported=nullptr;std::lock_guard lock(mutex);tx.clear();}return true;});
+        std::erase_if(clients,[&](const auto &c){if(!c->dead)return false;if(c.get()==imported){++usb_closed;XONE_DIAGNOSTIC("usb_import_closed",{{"association",association_id},{"wcid",core.stats().wcid},{"count",usb_closed}},core.associated());core.detached();imported=nullptr;std::lock_guard lock(mutex);tx.clear();}return true;});
         publish();
     }
     void run(){
@@ -284,7 +302,7 @@ struct NativeUsbOutput::Impl {
         mmcss_requested=audio && !(setting_length==1 && setting[0]==L'0');
         DWORD task_index=0;HANDLE scheduling=mmcss_requested?AvSetMmThreadCharacteristicsW(L"Pro Audio",&task_index):nullptr;
         mmcss=scheduling!=nullptr;if(mmcss_requested && !mmcss)mmcss_error=GetLastError();
-        diagnostic("usb_worker_scheduling",{{"association",association_id},{"mmcss_requested",mmcss_requested},{"mmcss",mmcss},{"error",mmcss_error},{"thread_priority",GetThreadPriority(GetCurrentThread())}});
+        XONE_DIAGNOSTIC("usb_worker_scheduling",{{"association",association_id},{"mmcss_requested",mmcss_requested},{"mmcss",mmcss},{"error",mmcss_error},{"thread_priority",GetThreadPriority(GetCurrentThread())}});
         try{
             publish();
             std::vector<Message> events;
@@ -318,7 +336,7 @@ struct NativeUsbOutput::Impl {
                         }else core.radio(m.kind,m.wcid,m.data,usbip::Core::Clock::now(),m.arrived);
                         if(m.kind==1)peer_error=false;
                     }catch(const usbip::Error &e){
-                        diagnostic("peer_protocol_error",{{"association",association_id},{"wcid",m.wcid},{"error",e.what()}},true);
+                        XONE_DIAGNOSTIC("peer_protocol_error",{{"association",association_id},{"wcid",m.wcid},{"error",e.what()}},true);
                         peer_error=true;core.radio(3,core.stats().wcid,{});
                         {std::lock_guard lock(mutex);tx.clear();}
                         // Report through poll/router to the RF session. Keeping
@@ -374,7 +392,7 @@ struct NativeUsbOutput::Impl {
         }catch(const std::exception &e){
             {std::lock_guard lock(mutex);error=e.what();}
             if(session_wake)session_wake->notify();
-            diagnostic("usb_worker_failed",{{"association",association_id},{"error",e.what()}},true);
+            XONE_DIAGNOSTIC("usb_worker_failed",{{"association",association_id},{"error",e.what()}},true);
         }
         XONE_AUDIO_TELEMETRY(core.end_scheduling_observation(usbip::Core::Clock::now());)
         publish(false);if(scheduling)AvRevertMmThreadCharacteristics(scheduling);

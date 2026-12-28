@@ -106,6 +106,41 @@ int main(){try{
     const auto profile2024=profile(0x0b32,true),profile2021=profile(0x0b17,true);
     const auto mic=microphone();
     const auto age2024=device_connector(0x0b32).render_age;
+#if XONE_ENABLE_AUDIO_TELEMETRY
+    for(auto gap:{7ms,8ms,16ms,20ms,100ms}){
+        Core c(profile2024,true);connect(c,now);c.radio(4,1,mic,now);
+        c.submit(render(800,8,1),now);auto tx=take(c);
+        c.complete(1,tx.token,0,now+100us);require(c.replies().size()==1);
+        require(!c.stats().render_submit_gap.count && !c.stats().render_refill_late.count);
+        c.radio(4,1,mic,now+gap);
+        c.submit(render(801,8,2),now+gap);
+        const auto &s=c.stats();const auto late=std::max(0ms,gap-8ms);
+        require(s.render_submit_gap.count==1 && s.render_submit_gap.max_us==uint64_t(gap/1us));
+        require(s.render_refill_late.count==uint64_t(late>0ms) && s.render_refill_late.max_us==uint64_t(late/1us));
+        require(s.render_refill_late.over[3]==uint64_t(late>8ms));
+        c.submit(render(802,8,3),now+gap);
+        require(s.render_submit_gap.count==2 && s.render_refill_late.count==uint64_t(late>0ms));
+    }
+    {
+        Core c(profile2024,true);connect(c,now);c.radio(4,1,mic,now);
+        c.submit(render(803,8,1),now);const auto tx=take(c);
+        c.complete(1,tx.token,0,now+20ms);c.replies();
+        auto bad=render(804,8,2);bad.data[0]=0x01;
+        c.submit(std::move(bad),now+21ms);c.replies();
+        require(!c.stats().render_submit_gap.count && !c.stats().render_refill_late.count);
+        c.submit(render(805,8,3),now+23ms);
+        require(c.stats().render_refill_late.count==1 && c.stats().render_refill_late.max_us==3000);
+        auto tx2=take(c);c.complete(1,tx2.token,0,now+24ms);c.replies();
+        connect(c,now+1s);c.radio(4,1,mic,now+1s);c.submit(render(806,8,4),now+1s);
+        require(c.stats().render_submit_gap.count==1 && c.stats().render_refill_late.count==1);
+    }
+    {
+        Core c(profile2024,true);connect(c,now);c.radio(4,1,mic,now);
+        c.submit(render(807,8,1),now);auto tx=take(c);c.submit(render(808,8,2),now+1ms);
+        c.complete(1,tx.token,0,now+2ms);c.replies();c.submit(render(809,8,3),now+30ms);
+        require(c.stats().render_submit_gap.count==2 && !c.stats().render_refill_late.count);
+    }
+#endif
     {
         Core c(profile2024,true);connect(c,now);c.radio(4,1,mic,now);
         c.submit(render(900,8,1),now);auto tx=take(c);

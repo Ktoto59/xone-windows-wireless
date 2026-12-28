@@ -4,6 +4,8 @@
 #include "gip_link.hpp"
 #include "diagnostic_log.hpp"
 #include "session_wake.hpp"
+#include "latest_snapshot.hpp"
+#include <fstream>
 #include <iostream>
 #include <thread>
 #include <filesystem>
@@ -12,11 +14,31 @@ int main(int argc,char **argv){
     try{
         if(GetEnvironmentVariableW(L"XONE_CPP_LOG_DIR",nullptr,0))xone::initialize_diagnostics("probe");
         const auto port=static_cast<uint16_t>(std::stoul(argv[1])),pid=static_cast<uint16_t>(std::stoul(argv[2],nullptr,16));
-        const auto status=argc==4?std::filesystem::path(argv[3]).wstring():std::wstring{};
+        auto status=argc==4?std::filesystem::path(argv[3]).wstring():std::wstring{};
+        xone::NativeUsbOutput::StateSink sink;
+#ifdef XONE_DISABLE_DIAGNOSTICS
+        // The shipped worker only publishes to memory. This probe persists a
+        // copy for the external test client and drains it after server teardown.
+        std::unique_ptr<xone::LatestSnapshot> snapshots;
+        if(!status.empty()){
+            snapshots=std::make_unique<xone::LatestSnapshot>([path=status](const std::string &text){
+                const auto temporary=path+L".tmp";
+                {std::ofstream out(std::filesystem::path(temporary),std::ios::binary);
+                 if(!out || !(out<<text))throw std::runtime_error("Snapshot write failed");}
+                for(unsigned n=0;n<20;++n){
+                    if(MoveFileExW(temporary.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING))return;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+                throw std::runtime_error("Snapshot replace failed");
+            });
+            sink=[&](const std::string &text,bool){snapshots->publish(text);return true;};
+            status.clear();
+        }
+#endif
         xone::SessionWake wake;
         xone::WinEvent stopping(true);
         const xone::Bytes mac{1,2,3,4,5,6};
-        xone::NativeUsbOutput server(port,mac,pid,pid!=0x0b12,status,false,true,{},&wake);server.event(1,1,mac);
+        xone::NativeUsbOutput server(port,mac,pid,pid!=0x0b12,status,false,true,std::move(sink),&wake);server.event(1,1,mac);
         std::atomic_int next_status=0;
         std::jthread ack([&](std::stop_token stop){
             std::stop_callback signal_stop(stop,[&]{stopping.signal();});

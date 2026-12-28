@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "runtime_log.hpp"
 // Keep the undocumented XboxGipSynthetic API in a dedicated host process.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -55,12 +56,12 @@ NativeGipOutput::~NativeGipOutput()=default;
 void NativeGipOutput::connect(uint8_t wcid){
     if(!wcid || wcid>16)throw std::runtime_error("Invalid native GIP WCID");if(impl_->targets[wcid-1])return;
     auto target=std::make_unique<Impl::Target>(wcid);target->start();impl_->targets[wcid-1]=std::move(target);
-    std::fprintf(stdout,"NATIVE GIP CONNECTED WCID=%u\n",unsigned(wcid));std::fflush(stdout);
+    XONE_LOG(std::fprintf(stdout,"NATIVE GIP CONNECTED WCID=%u\n",unsigned(wcid));std::fflush(stdout));
 }
 void NativeGipOutput::update(uint8_t wcid,const GamepadInput &p,bool guide){
     if(!wcid || wcid>16 || !impl_->targets[wcid-1])return;auto &target=*impl_->targets[wcid-1];target.check();
     std::array<uint8_t,16> message{};message[0]=1;message[1]=guide;const auto input=native_input_report(p);std::copy(input.begin(),input.end(),message.begin()+2);write_message(target.pipe,message);
 }
-void NativeGipOutput::disconnect(uint8_t wcid){if(wcid && wcid<=16 && impl_->targets[wcid-1]){impl_->targets[wcid-1].reset();std::fprintf(stdout,"NATIVE GIP DISCONNECTED WCID=%u\n",unsigned(wcid));std::fflush(stdout);}}
+void NativeGipOutput::disconnect(uint8_t wcid){if(wcid && wcid<=16 && impl_->targets[wcid-1]){impl_->targets[wcid-1].reset();XONE_LOG(std::fprintf(stdout,"NATIVE GIP DISCONNECTED WCID=%u\n",unsigned(wcid));std::fflush(stdout));}}
 std::optional<Feedback> NativeGipOutput::feedback(){for(const auto &target:impl_->targets)if(target){target->receive();if(target->pending){Feedback result{target->wcid,0,0,target->pending};target->pending.reset();return result;}}return {};}
 }

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <vector>
 namespace xone {
+enum class UsbReceiveMode {driver_default,zero_copy,low_latency};
 struct UsbPortRecord {int port;std::string endpoint,serial;};
 // Complete inventory only: a failed/truncated query must never authorize a new
 // attach or turn an unknown result into proof that no import was created.
@@ -57,7 +58,7 @@ struct UsbAttachRecovery {
         // still revalidates the complete endpoint/bus/serial identity each time.
         port=candidate;pending=false;ambiguous=false;before.clear();
     }
-    template<class Run> void attach(int &port,unsigned tcp_port,Run run){
+    template<class Run> void attach(int &port,unsigned tcp_port,Run run,UsbReceiveMode mode=UsbReceiveMode::driver_default){
         if(port || pending)throw std::runtime_error("USBip attach cleanup is still pending");
         std::string listing;run(L"port",false,&listing);before=usb_port_inventory(listing);
         if(std::any_of(before.begin(),before.end(),[&](const auto &r){return r.endpoint==endpoint(tcp_port);})){
@@ -65,7 +66,10 @@ struct UsbAttachRecovery {
         }
         pending=true;
         try{
-            const auto attached=run(L"-t "+std::to_wstring(tcp_port)+L" attach -r 127.0.0.1 -b 1-1 --once --terse",true,nullptr);
+            auto command=L"-t "+std::to_wstring(tcp_port)+L" attach -r 127.0.0.1 -b 1-1 --once --terse";
+            if(mode==UsbReceiveMode::low_latency)command+=L" --receive-mode low-latency";
+            if(mode==UsbReceiveMode::zero_copy)command+=L" --receive-mode zero-copy";
+            const auto attached=run(command,true,nullptr);
             if(attached<1 || attached>65535 || std::any_of(before.begin(),before.end(),[&](const auto &r){return r.port==attached;}))throw std::runtime_error("USBip returned a pre-existing/invalid port");
             port=attached;pending=false;before.clear();
         }catch(const std::exception &failure){

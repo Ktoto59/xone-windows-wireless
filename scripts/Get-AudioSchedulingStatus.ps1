@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 [CmdletBinding()]
-param([string]$Root=(Split-Path -Parent $PSScriptRoot),[psobject]$Previous)
+param([string]$Root,[psobject]$Previous)
 $ErrorActionPreference='Stop'
+if(-not $PSBoundParameters.ContainsKey('Root')){$Root=Split-Path -Parent $PSScriptRoot}
 . (Join-Path $PSScriptRoot 'Setup-Helpers.ps1')
 
 # Copy only diagnostics that are safe to share. Never emit the original IPC document.
@@ -19,7 +20,7 @@ $slotCounters=@('UsbImports','UsbClosed','MailboxDroppedAudio','AudioRxPackets',
 $workerFields=@('ThreadId','RequestedMode','RequestedTask','RequestedPriority','Registered','RegistrationError',
     'PrioritySet','PriorityError','ActiveAtStartup','RollbackError','Cpu100ns','Iterations')
 $radioDelays=@('CoreToSession','SessionToTxQueue','TxQueueToStart','TxOperation','TxResultToSession')
-$slotDelays=@('SessionToCoreMailbox','CoreMailboxToDispatch')
+$slotDelays=@('SessionToCoreMailbox','CoreMailboxToDispatch','RenderSubmitGap','RenderRefillLate')
 $txBlockCounters=@('Episodes','TotalUs','Over8ms','Over16ms','Over32ms','Completed','Expired','Cancelled','Failed',
     'Reset','Reimported','Detached','Teardown')
 $clockBlockCounters=@('Episodes','OverPeriod','RephasesOnResume')
@@ -95,6 +96,7 @@ if($telemetry -eq $false){
         AudioTelemetryEnabled=$false; State='Unavailable'
         Message='Extended audio telemetry is unavailable in this build. Use the Diagnostic build.'
         HostPid=$ram.Runtime.Worker.Pid; RadioPid=$liveRadioId.Pid
+        RequestedHeadsetReceiveMode=$ram.Host.RequestedHeadsetReceiveMode
         Profile=Copy-Fields $s.Profile @('Selected','Applied','State')
         Workers=Copy-Group $s.Workers @('Session','Receiver84','Receiver85','MediaTx') $workerFields
     } | ConvertTo-Json -Depth 10
@@ -103,6 +105,7 @@ if($telemetry -eq $false){
 $snapshot=[pscustomobject][ordered]@{
     SchemaVersion=1; CapturedAtUtc=[datetime]::UtcNow.ToString('o'); RuntimeVersion=$manifest.Version; AudioTelemetryEnabled=$telemetry
     HostPid=$ram.Runtime.Worker.Pid; RadioPid=$liveRadioId.Pid; RadioStartTicks=$liveRadioId.StartTicks
+    RequestedHeadsetReceiveMode=$ram.Host.RequestedHeadsetReceiveMode
     Profile=Copy-Fields $s.Profile @('Selected','Applied','State')
     Radio=Copy-Fields $s ($radioCounters+@('InvalidRxDepth','RxControlHighWater','MaxWriteMutexWaitUs','MaxUserSessionWakeUs',
         'MaxSessionBatchUs','MaxUserRxToSessionUs','SnapshotSequence','PublishedTickMs'))
@@ -121,6 +124,7 @@ $snapshot=[pscustomobject][ordered]@{
             SnapshotAgeMs=Get-AgeMs $ram.ReadTickMs $slot.PublishedTickMs
             AudioWorker=Copy-Fields $slot.AudioWorker $workerFields
             Stats=Copy-Fields $slot ($slotCounters+@('UsbImported','AudioBridge','SnapshotSequence','PublishedTickMs',
+                'RadioConnected','RadioAssociated','Ready','RecoveryRequired','AudioLayoutSupported',
                 'Mmcss','MmcssRequested','MmcssError','WorkerCpu100ns','WorkerIterations',
                 'RenderPcmPendingFrames','RenderPeriodNs','RenderQueueHighWater','RenderPendingHighWater',
                 'MaxRadioAudioGapUs','MaxRenderLatenessUs','MaxRenderPcmAgeUs','MaxTimerLatenessUs','MaxMailboxDelayUs',

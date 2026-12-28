@@ -68,7 +68,7 @@ struct Session::Client {
         if(!gamepad || !encrypted || !logical[0])return;
         logical[0]->link.send(9,bytes,false,false);
         ++owner.rumbles_;rumble_last=std::chrono::steady_clock::now();rumble_pending=false;
-        std::cout<<"RUMBLE WCID="<<unsigned(wcid)<<" large="<<unsigned(bytes[4])<<" small="<<unsigned(bytes[5])<<" LT="<<unsigned(bytes[2])<<" RT="<<unsigned(bytes[3])<<" percent\n";
+        XONE_LOG(std::cout<<"RUMBLE WCID="<<unsigned(wcid)<<" large="<<unsigned(bytes[4])<<" small="<<unsigned(bytes[5])<<" LT="<<unsigned(bytes[2])<<" RT="<<unsigned(bytes[3])<<" percent\n");
     }
     struct Logical {
         Client &radio; uint8_t id; bool identified=false;
@@ -92,7 +92,7 @@ struct Session::Client {
             auth([this](std::span<const uint8_t> b,bool ack){link.send(6,b,ack);},[this](std::span<const uint8_t> key){
                 if(id) throw std::runtime_error("Encryption requested by accessory");
                 radio.owner.check(xone_mt76_set_client_key(&radio.owner.mt_,radio.wcid,const_cast<u8 *>(key.data()),static_cast<int>(key.size())),"Install session key");
-                ++radio.owner.authenticated_; std::cout<<"AUTHENTICATED WCID="<<unsigned(radio.wcid)<<"\n";
+                ++radio.owner.authenticated_; XONE_LOG(std::cout<<"AUTHENTICATED WCID="<<unsigned(radio.wcid)<<"\n");
             }) {}
         void start_auth(){
             ++radio.owner.status_revision_;
@@ -102,21 +102,21 @@ struct Session::Client {
             ++radio.owner.status_revision_;
             auth_failed=true;auth_stage=stage;
             if(audio_connected){radio.owner.audio_output_->disconnect(radio.wcid);audio_connected=false;}
-            std::cout<<"AUTH FAILED WCID="<<unsigned(radio.wcid)<<" client="<<unsigned(id)<<" stage="<<auth_stage<<" peer_version="<<unsigned(auth.peer_version())<<" reason="<<reason<<'\n';
+            XONE_LOG(std::cout<<"AUTH FAILED WCID="<<unsigned(radio.wcid)<<" client="<<unsigned(id)<<" stage="<<auth_stage<<" peer_version="<<unsigned(auth.peer_version())<<" reason="<<reason<<'\n');
         }
         void dispatch(const GipPacket &p) {
             // Repeated control packets do not bypass the counter publication cadence.
             // Advance the revision at the state transitions handled below.
-            if(radio.owner.trace_)std::cout<<"GIP WCID="<<unsigned(radio.wcid)<<" client="<<unsigned(id)<<" cmd="<<unsigned(p.command)<<" bytes="<<p.payload.size()<<"\n";
+            if(radio.owner.trace_)XONE_LOG(std::cout<<"GIP WCID="<<unsigned(radio.wcid)<<" client="<<unsigned(id)<<" cmd="<<unsigned(p.command)<<" bytes="<<p.payload.size()<<"\n");
             if(p.options&32) {
                 switch(p.command) {
                 case 2:
                     if(p.payload.size()>=28){
                         auto word=[&](size_t at){return unsigned(p.payload[at])|(unsigned(p.payload[at+1])<<8);};
                         vendor=static_cast<uint16_t>(word(8));product=static_cast<uint16_t>(word(10));
-                        std::cout<<"DEVICE WCID="<<unsigned(radio.wcid)<<" client="<<unsigned(id)<<" vid="<<std::hex<<word(8)<<" pid="<<word(10)<<std::dec<<" firmware=";
-                        for(size_t at=12;at<20;at+=2)std::cout<<(at==12?"":".")<<word(at);
-                        std::cout<<" hardware=";for(size_t at=20;at<28;at+=2)std::cout<<(at==20?"":".")<<word(at);std::cout<<'\n';
+                        XONE_LOG(std::cout<<"DEVICE WCID="<<unsigned(radio.wcid)<<" client="<<unsigned(id)<<" vid="<<std::hex<<word(8)<<" pid="<<word(10)<<std::dec<<" firmware=");
+                        for(size_t at=12;at<20;at+=2)XONE_LOG(std::cout<<(at==12?"":".")<<word(at));
+                        XONE_LOG(std::cout<<" hardware=");for(size_t at=20;at<28;at+=2)XONE_LOG(std::cout<<(at==20?"":".")<<word(at));XONE_LOG(std::cout<<'\n');
                     }
                     if(!identified)link.send(4);break;
                 case 3: {
@@ -128,7 +128,7 @@ struct Session::Client {
                     }
                     if(!radio.battery || radio.battery->type!=status.type || radio.battery->level!=status.level){
                         ++radio.owner.status_revision_;
-                        std::cout<<"BATTERY WCID="<<unsigned(radio.wcid)<<" type="<<unsigned(status.type)<<" level="<<unsigned(status.level)<<"\n";
+                        XONE_LOG(std::cout<<"BATTERY WCID="<<unsigned(radio.wcid)<<" type="<<unsigned(status.type)<<" level="<<unsigned(status.level)<<"\n");
                     }
                     radio.battery=status;
                     break;
@@ -136,14 +136,14 @@ struct Session::Client {
                 case 4: {
                     if(identified) break;
                     const auto classes=identification_classes(p.payload);
-                    for(const auto &name:classes) std::cout<<"CLASS "<<name<<"\n";
-                    for(const auto &guid:identification_interfaces(p.payload))std::cout<<"INTERFACE WCID="<<unsigned(radio.wcid)<<" client="<<unsigned(id)<<" wire_guid="<<hex(guid)<<'\n';
+                    for(const auto &name:classes) XONE_LOG(std::cout<<"CLASS "<<name<<"\n");
+                    for(const auto &guid:identification_interfaces(p.payload))XONE_LOG(std::cout<<"INTERFACE WCID="<<unsigned(radio.wcid)<<" client="<<unsigned(id)<<" wire_guid="<<hex(guid)<<'\n');
                     identified=true;
                     ++radio.owner.status_revision_;
                     if(std::find(classes.begin(),classes.end(),"Windows.Xbox.Input.Gamepad")!=classes.end() && !id) {
                         radio.gamepad=true;radio.kind="gamepad";
                         radio.capabilities=identification_capabilities(p.payload);
-                        std::cout<<"CAPABILITIES WCID="<<unsigned(radio.wcid)<<" share="<<radio.capabilities.share<<" dli="<<radio.capabilities.dli<<"\n";
+                        XONE_LOG(std::cout<<"CAPABILITIES WCID="<<unsigned(radio.wcid)<<" share="<<radio.capabilities.share<<" dli="<<radio.capabilities.dli<<"\n");
                         const std::array<uint8_t,1> power{0}; link.send(5,power);
                         const std::array<uint8_t,3> led{0,1,20}; link.send(10,led); start_auth();
                     } else if(std::find(classes.begin(),classes.end(),"Windows.Xbox.Input.Headset")!=classes.end()) {
@@ -154,58 +154,58 @@ struct Session::Client {
                         constexpr std::array<uint8_t,16> pc_opt_out{0x77,0xce,0x34,0x7a,0xe2,0x7d,0xc6,0x45,0x8c,0xa4,0,0x42,0xc0,0x8b,0xd9,0x4a};
                         const auto interfaces=identification_interfaces(p.payload);
                         pc_auth_opt_out=!id && vendor==0x045e && product==0x0b32 && std::find(interfaces.begin(),interfaces.end(),pc_opt_out)!=interfaces.end();
-                        if(pc_auth_opt_out){auth_stage="pc-opt-out";std::cout<<"HEADSET PC AUTH OPT OUT WCID="<<unsigned(radio.wcid)<<" plaintext_audio=1\n";}
+                        if(pc_auth_opt_out){auth_stage="pc-opt-out";XONE_LOG(std::cout<<"HEADSET PC AUTH OPT OUT WCID="<<unsigned(radio.wcid)<<" plaintext_audio=1\n");}
                         const auto formats=identification_audio_formats(p.payload);
-                        for(const auto &f:formats)std::cout<<"AUDIO SUPPORTED WCID="<<unsigned(radio.wcid)<<" client="<<unsigned(id)<<" in="<<unsigned(f[0])<<" out="<<unsigned(f[1])<<"\n";
+                        for(const auto &f:formats)XONE_LOG(std::cout<<"AUDIO SUPPORTED WCID="<<unsigned(radio.wcid)<<" client="<<unsigned(id)<<" in="<<unsigned(f[0])<<" out="<<unsigned(f[1])<<"\n");
                         // Standalone/headset-jack PCM only; legacy chat-headset formats are separate.
                         for(const auto &f:formats){
                             try{audio_format(f[0]);audio_format(f[1]);}catch(const std::exception &){continue;}
                             audio=std::make_unique<HeadsetAudio>(f[0],f[1],std::chrono::steady_clock::now(),
-                                [this](uint8_t cmd,std::span<const uint8_t> bytes){link.send(cmd,bytes);std::cout<<"AUDIO CONTROL TX WCID="<<unsigned(radio.wcid)<<" client="<<unsigned(id)<<" cmd="<<unsigned(cmd)<<" data="<<hex(bytes)<<"\n";},
+                                [this](uint8_t cmd,std::span<const uint8_t> bytes){link.send(cmd,bytes);XONE_LOG(std::cout<<"AUDIO CONTROL TX WCID="<<unsigned(radio.wcid)<<" client="<<unsigned(id)<<" cmd="<<unsigned(cmd)<<" data="<<hex(bytes)<<"\n");},
                                 [this]{if(!id && !pc_auth_opt_out)start_auth();});break;
                         }
-                        if(!audio)std::cout<<"HEADSET UNSUPPORTED FORMAT WCID="<<unsigned(radio.wcid)<<"\n";
-                    } else std::cout<<"Accessory identified; input/audio support pending.\n";
+                        if(!audio)XONE_LOG(std::cout<<"HEADSET UNSUPPORTED FORMAT WCID="<<unsigned(radio.wcid)<<"\n");
+                    } else XONE_LOG(std::cout<<"Accessory identified; input/audio support pending.\n");
                     break;
                 }
                 case 6: {
                     if(auth_failed)break;
                     const auto before_version=auth.version(),before_peer=auth.peer_version();
                     if(p.payload.size()>=10 && !(p.payload[1]&1) && (p.payload[6]==2 || p.payload[6]==0x22))
-                        std::cout<<"AUTH HELLO RX WCID="<<unsigned(radio.wcid)<<" outer_command="<<unsigned(p.payload[3])<<" command="<<unsigned(p.payload[6])<<" version="<<unsigned(p.payload[7])<<" declared="<<((unsigned(p.payload[8])<<8)|p.payload[9])<<" packet="<<p.payload.size()<<'\n';
+                        XONE_LOG(std::cout<<"AUTH HELLO RX WCID="<<unsigned(radio.wcid)<<" outer_command="<<unsigned(p.payload[3])<<" command="<<unsigned(p.payload[6])<<" version="<<unsigned(p.payload[7])<<" declared="<<((unsigned(p.payload[8])<<8)|p.payload[9])<<" packet="<<p.payload.size()<<'\n');
                     try{
                         const auto before=auth.version();auth.receive(p.payload);
-                        if(before!=auth.version())std::cout<<"AUTH NEGOTIATE WCID="<<unsigned(radio.wcid)<<" requested_version="<<unsigned(auth.version())<<" peer_version="<<unsigned(auth.peer_version())<<'\n';
+                        if(before!=auth.version())XONE_LOG(std::cout<<"AUTH NEGOTIATE WCID="<<unsigned(radio.wcid)<<" requested_version="<<unsigned(auth.version())<<" peer_version="<<unsigned(auth.peer_version())<<'\n');
                         if(auth.complete() && auth_stage!="key-installed"){auth_stage="key-installed";++radio.owner.status_revision_;}
                     }catch(const UnsupportedAuthVersion &error){fail_auth("unsupported-version",error.what());}
                     catch(const AuthProtocolError &error){
-                        std::cout<<"AUTH RESPONSE HEADER WCID="<<unsigned(radio.wcid)<<" data="<<hex(std::span(p.payload).first(std::min(size_t(10),p.payload.size())))<<'\n';
+                        XONE_LOG(std::cout<<"AUTH RESPONSE HEADER WCID="<<unsigned(radio.wcid)<<" data="<<hex(std::span(p.payload).first(std::min(size_t(10),p.payload.size())))<<'\n');
                         fail_auth("failed",error.what());
                     }
                     if(before_version!=auth.version() || before_peer!=auth.peer_version())++radio.owner.status_revision_;
                     break;
                 }
-                case 7: if(p.payload.size()==2 && p.payload[1]==0x5b) {radio.guide=p.payload[0]!=0;radio.publish();std::cout<<"GUIDE "<<unsigned(p.payload[0])<<"\n";} break;
+                case 7: if(p.payload.size()==2 && p.payload[1]==0x5b) {radio.guide=p.payload[0]!=0;radio.publish();XONE_LOG(std::cout<<"GUIDE "<<unsigned(p.payload[0])<<"\n");} break;
                 case 8:
                     if(audio){
                         const auto before=audio->stage();const auto before_input=audio->input().code,before_output=audio->output().code;
                         audio->receive(p.payload,std::chrono::steady_clock::now());
                         if(before!=audio->stage() || before_input!=audio->input().code || before_output!=audio->output().code)++radio.owner.status_revision_;
-                        std::cout<<"AUDIO CONTROL RX WCID="<<unsigned(radio.wcid)<<" client="<<unsigned(id)<<" data="<<hex(p.payload)<<" stage="<<audio->stage_name()<<"\n";
+                        XONE_LOG(std::cout<<"AUDIO CONTROL RX WCID="<<unsigned(radio.wcid)<<" client="<<unsigned(id)<<" data="<<hex(p.payload)<<" stage="<<audio->stage_name()<<"\n");
                     }break;
                 case 0x60:
                     if(audio && p.payload.size()>=2){
-                        ++audio_received;if(audio_received==1 || audio_received%125==0)std::cout<<"AUDIO RX WCID="<<unsigned(radio.wcid)<<" client="<<unsigned(id)<<" packets="<<audio_received<<" bytes="<<p.payload.size()-2<<"\n";
+                        ++audio_received;if(audio_received==1 || audio_received%125==0)XONE_LOG(std::cout<<"AUDIO RX WCID="<<unsigned(radio.wcid)<<" client="<<unsigned(id)<<" packets="<<audio_received<<" bytes="<<p.payload.size()-2<<"\n");
                         if(audio_connected && audio_allowed() && p.payload.size()==386){radio.owner.audio_output_->capture(radio.wcid,id,std::span(p.payload).subspan(2));++audio_capture;}
                     }break;
                 default: break;
                 }
             } else if(p.command==32 && !id && identified && radio.gamepad) {
                 const auto pad=parse_gamepad(p.payload,radio.capabilities); ++radio.owner.inputs_;
-                if(pad.share!=radio.input.share)std::cout<<"SHARE WCID="<<unsigned(radio.wcid)<<" pressed="<<pad.share<<"\n";
+                if(pad.share!=radio.input.share)XONE_LOG(std::cout<<"SHARE WCID="<<unsigned(radio.wcid)<<" pressed="<<pad.share<<"\n");
                 if(radio.input.share!=pad.share)++radio.owner.status_revision_;
                 radio.input=pad;radio.publish();
-                if(radio.owner.trace_)std::cout<<"INPUT WCID="<<unsigned(radio.wcid)<<" buttons="<<pad.buttons<<" LT="<<pad.left_trigger<<" RT="<<pad.right_trigger<<" LX="<<pad.left_x<<" LY="<<pad.left_y<<" RX="<<pad.right_x<<" RY="<<pad.right_y<<"\n";
+                if(radio.owner.trace_)XONE_LOG(std::cout<<"INPUT WCID="<<unsigned(radio.wcid)<<" buttons="<<pad.buttons<<" LT="<<pad.left_trigger<<" RT="<<pad.right_trigger<<" LX="<<pad.left_x<<" LY="<<pad.left_y<<" RX="<<pad.right_x<<" RY="<<pad.right_y<<"\n");
             }
         }
         void tick(std::chrono::steady_clock::time_point now){
@@ -213,7 +213,7 @@ struct Session::Client {
             if(!audio)return;
             const auto before=audio->stage();audio->tick(now);
             if(before!=audio->stage())++radio.owner.status_revision_;
-            if(before!=audio->stage())std::cout<<"AUDIO STAGE WCID="<<unsigned(radio.wcid)<<" client="<<unsigned(id)<<" stage="<<audio->stage_name()<<"\n";
+            if(before!=audio->stage())XONE_LOG(std::cout<<"AUDIO STAGE WCID="<<unsigned(radio.wcid)<<" client="<<unsigned(id)<<" stage="<<audio->stage_name()<<"\n");
             if(auth_failed || audio->stage()!=HeadsetAudio::Stage::streaming || !audio_allowed() || now<audio_last)return;
             if(!audio_connected && radio.owner.audio_output_ && audio->input().code==9 && audio->output().code==16){
                 radio.owner.audio_output_->connect(radio.wcid,id);audio_connected=true;audio_last=std::chrono::steady_clock::now();++radio.owner.status_revision_;
@@ -240,7 +240,7 @@ struct Session::Client {
             if(now-audio_last>std::chrono::milliseconds(16)){audio_last=now+std::chrono::milliseconds(8);XONE_AUDIO_TELEMETRY(++audio_resets;)}
             XONE_AUDIO_TELEMETRY(
             if(audio_tx%125==0){
-                std::cout<<"AUDIO TIMING WCID="<<unsigned(radio.wcid)<<" tx="<<audio_tx<<" interval_min_us="<<audio_interval_min<<" interval_max_us="<<audio_interval_max<<" write_max_us="<<audio_write_max<<" late="<<audio_late<<" clock_resets="<<audio_resets<<" silence="<<audio_silence<<'\n';
+                XONE_LOG(std::cout<<"AUDIO TIMING WCID="<<unsigned(radio.wcid)<<" tx="<<audio_tx<<" interval_min_us="<<audio_interval_min<<" interval_max_us="<<audio_interval_max<<" write_max_us="<<audio_write_max<<" late="<<audio_late<<" clock_resets="<<audio_resets<<" silence="<<audio_silence<<'\n');
                 audio_interval_min=INT64_MAX;audio_interval_max=0;audio_write_max=0;
             }
             )
@@ -284,7 +284,7 @@ void Session::pairing(bool enabled) {
     if(enabled)resume_idle_radio();
     if(pairing_==enabled) return;
     check(xone_mt76_set_pairing(&mt_,enabled),"Pairing beacon"); pairing_=enabled;++status_revision_;
-    std::cout<<"PAIRING "<<(enabled?"ON":"OFF")<<"\n";
+    XONE_LOG(std::cout<<"PAIRING "<<(enabled?"ON":"OFF")<<"\n");
     const bool connected=std::any_of(clients_.begin(),clients_.end(),[](const auto &p){return bool(p);});
     check(xone_mt76_set_led_mode(&mt_,enabled?XONE_MT_LED_BLINK:connected?XONE_MT_LED_ON:XONE_MT_LED_OFF),"Adapter LED");
     if(enabled){
@@ -292,7 +292,7 @@ void Session::pairing(bool enabled) {
         for(size_t i=0;i<XONE_MT_NUM_CHANNELS;++i)if(mt_.channel==&mt_.channels[i]){pair_scan_index_=i;break;}
     }
 }
-void Session::remove(uint8_t wcid,const char *reason) { if(wcid && wcid<=16 && clients_[wcid-1]) { if(tx_queue_)tx_queue_->cancel(wcid,clients_[wcid-1]->tx_epoch);if(removals_.size()==32)removals_.erase(removals_.begin());removals_.push_back({hex(clients_[wcid-1]->address),reason,wcid,static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count())}); if(raw_output_ && raw_output_->target(clients_[wcid-1]->address))raw_output_->event(3,wcid);if(audio_output_)audio_output_->disconnect(wcid);if(output_)output_->disconnect(wcid);clients_[wcid-1].reset();++status_revision_; check(xone_mt76_remove_client(&mt_,wcid),"Remove client"); std::cout<<"DISCONNECTED WCID="<<unsigned(wcid)<<"\n"; } }
+void Session::remove(uint8_t wcid,const char *reason) { if(wcid && wcid<=16 && clients_[wcid-1]) { if(tx_queue_)tx_queue_->cancel(wcid,clients_[wcid-1]->tx_epoch);if(removals_.size()==32)removals_.erase(removals_.begin());removals_.push_back({hex(clients_[wcid-1]->address),reason,wcid,static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count())}); if(raw_output_ && raw_output_->target(clients_[wcid-1]->address))raw_output_->event(3,wcid);if(audio_output_)audio_output_->disconnect(wcid);if(output_)output_->disconnect(wcid);clients_[wcid-1].reset();++status_revision_; check(xone_mt76_remove_client(&mt_,wcid),"Remove client"); XONE_LOG(std::cout<<"DISCONNECTED WCID="<<unsigned(wcid)<<"\n"); } }
 void Session::process(const RadioEvent &e) {
     // Arrival is stamped by the USB receiver, before queueing. Events already
     // queued for a former occupant must not reach a reused WCID. Firmware lost
@@ -307,7 +307,7 @@ void Session::process(const RadioEvent &e) {
     if(e.kind==RadioEvent::Kind::association || e.kind==RadioEvent::Kind::gip || e.kind==RadioEvent::Kind::client_command)
         pair_scan_last_=std::chrono::steady_clock::now();
     switch(e.kind) {
-    case RadioEvent::Kind::button: std::cout<<"ADAPTER BUTTON\n";pairing(true); pair_deadline_=std::chrono::steady_clock::now()+std::chrono::seconds(30); break;
+    case RadioEvent::Kind::button: XONE_LOG(std::cout<<"ADAPTER BUTTON\n");pairing(true); pair_deadline_=std::chrono::steady_clock::now()+std::chrono::seconds(30); break;
     case RadioEvent::Kind::association: {
         if(e.address.size()!=6)throw std::runtime_error("Invalid association MAC");
         for(const auto &c:clients_) if(c && c->address==e.address){
@@ -335,18 +335,18 @@ void Session::process(const RadioEvent &e) {
         ++status_revision_;
         if(raw_output_ && raw_output_->target(e.address))raw_output_->event_at(1,wcid,e.address,e.arrived);
         if(!pairing_) check(xone_mt76_set_led_mode(&mt_,XONE_MT_LED_ON),"Adapter LED");
-        std::cout<<"ASSOCIATED WCID="<<unsigned(wcid)<<" MAC="<<hex(e.address)<<"\n"; break;
+        XONE_LOG(std::cout<<"ASSOCIATED WCID="<<unsigned(wcid)<<" MAC="<<hex(e.address)<<"\n"); break;
     }
     case RadioEvent::Kind::lost: remove(e.wcid,"radio-lost");break;
     case RadioEvent::Kind::disassociation: remove(e.wcid,"radio-disassociation");break;
     case RadioEvent::Kind::client_command:
-        if(e.command==1)std::cout<<"PAIR REQUEST MAC="<<hex(e.address)<<" enabled="<<pairing_<<"\n";
+        if(e.command==1)XONE_LOG(std::cout<<"PAIR REQUEST MAC="<<hex(e.address)<<" enabled="<<pairing_<<"\n");
         if(e.command==1 && pairing_) {
             // Explicit re-enrollment starts a new radio/authentication session.
             // Otherwise the duplicate-association guard retains the old WCID/key
             // and an exhausted identification exchange indefinitely.
             for(uint8_t w=1;w<=16;++w)if(clients_[w-1] && clients_[w-1]->address==e.address){
-                std::cout<<"REPAIR RESET WCID="<<unsigned(w)<<" MAC="<<hex(e.address)<<'\n';remove(w,"explicit-repair");break;
+                XONE_LOG(std::cout<<"REPAIR RESET WCID="<<unsigned(w)<<" MAC="<<hex(e.address)<<'\n');remove(w,"explicit-repair");break;
             }
             auto mac=e.address;check(xone_mt76_pair_client(&mt_,mac.data()),"Pair response");pairing(false);
         }
@@ -354,12 +354,12 @@ void Session::process(const RadioEvent &e) {
             auto &client=*clients_[e.wcid-1];
             if(!client.logical[0] || !client.logical[0]->auth.complete()){
                 if(client.logical[0] && !client.logical[0]->auth_failed)client.logical[0]->fail_auth("failed","Encryption before authentication");
-                std::cout<<"ENCRYPTION REJECTED WCID="<<unsigned(e.wcid)<<'\n';break;
+                XONE_LOG(std::cout<<"ENCRYPTION REJECTED WCID="<<unsigned(e.wcid)<<'\n');break;
             }
             std::array<uint8_t,2> zeros{}; check(xone_mt76_send_client_command(&mt_,e.wcid,client.address.data(),XONE_MT_CLIENT_ENABLE_ENCRYPTION,zeros.data(),2),"Enable encryption");
             if(!client.encrypted || client.logical[0]->auth_stage!="encrypted")++status_revision_;
             client.encrypted=true;
-            std::cout<<"ENCRYPTED WCID="<<unsigned(e.wcid)<<"\n";
+            XONE_LOG(std::cout<<"ENCRYPTED WCID="<<unsigned(e.wcid)<<"\n");
             client.logical[0]->auth_stage="encrypted";
             if(output_ && client.gamepad)output_->connect(e.wcid);client.publish();client.rumble(0,0);
         } break;
@@ -441,7 +441,7 @@ void Session::tick(std::chrono::steady_clock::time_point now,bool periodic) {
         const auto delay=std::min(1u<<(retry.attempts-1),30u);
         client.output_error=fault.error.empty()?"USB route failed":std::move(fault.error);
         client.output_recovery_attempt=retry.attempts;client.output_retry=now+std::chrono::seconds(delay);++status_revision_;
-        diagnostic("output_route_failed",{{"wcid",fault.wcid},{"error",client.output_error},{"attempt",retry.attempts},{"retry_seconds",delay}},true);
+        XONE_DIAGNOSTIC("output_route_failed",{{"wcid",fault.wcid},{"error",client.output_error},{"attempt",retry.attempts},{"retry_seconds",delay}},true);
     }
     prioritize_control(requests);
     for(const auto &request:requests){
@@ -491,7 +491,7 @@ void Session::tick(std::chrono::steady_clock::time_point now,bool periodic) {
     if(!periodic)return;
     // Defer removal until dispatch/GipLink no longer owns the active client stack.
     for(uint8_t w=1;w<=16;++w)if(clients_[w-1] && !clients_[w-1]->output_error.empty() && now>=clients_[w-1]->output_retry){
-        diagnostic("output_route_recovery_reset",{{"wcid",w},{"attempt",clients_[w-1]->output_recovery_attempt}},true);
+        XONE_DIAGNOSTIC("output_route_recovery_reset",{{"wcid",w},{"attempt",clients_[w-1]->output_recovery_attempt}},true);
         remove(w,"output-route-failed");
     }
     for(uint8_t w=1;w<=16;++w)if(clients_[w-1] && clients_[w-1]->status_disconnected)remove(w,"gip-status-disconnected");
@@ -505,7 +505,7 @@ void Session::tick(std::chrono::steady_clock::time_point now,bool periodic) {
             check(xone_mt76_switch_channel(&mt_,&channel),"Pairing channel switch");mt_.channel=&channel;
             ++status_revision_;
             check(xone_mt76_set_pairing(&mt_,pairing_),"Channel beacon");
-            std::cout<<(pairing_?"PAIRING CHANNEL ":"RECONNECT CHANNEL ")<<unsigned(channel.index)<<"\n";
+            XONE_LOG(std::cout<<(pairing_?"PAIRING CHANNEL ":"RECONNECT CHANNEL ")<<unsigned(channel.index)<<"\n");
         }
         pair_scan_index_=next;pair_scan_last_=now;
     }
@@ -519,7 +519,7 @@ void Session::tick(std::chrono::steady_clock::time_point now,bool periodic) {
         if(c->identify_attempts<5 && now>=c->identify_retry && (!c->logical[0] || !c->logical[0]->identified)){
             if(!c->logical[0])c->logical[0]=std::make_unique<Client::Logical>(*c,uint8_t(0));
             c->logical[0]->link.send(4);++c->identify_attempts;c->identify_retry=now+std::chrono::seconds(1);
-            std::cout<<"IDENTIFY RETRY WCID="<<unsigned(c->wcid)<<" attempt="<<c->identify_attempts<<'\n';
+            XONE_LOG(std::cout<<"IDENTIFY RETRY WCID="<<unsigned(c->wcid)<<" attempt="<<c->identify_attempts<<'\n');
         }
         for(const auto &l:c->logical)if(l)l->tick(now);
     }

@@ -71,7 +71,7 @@ function Stop-XoneBridge([string]$Root){
         while((Test-XoneProcess $state.Worker) -and (Get-Date) -lt $deadline){Start-Sleep -Milliseconds 100}
         if(Test-XoneProcess $state.Worker){throw 'The bridge did not stop. Close it before continuing.'}
     }
-    if($state -and (Test-XoneProcess $state.Radio)){throw 'The radio process is still running. Inspect the private work logs before continuing.'}
+    if($state -and (Test-XoneProcess $state.Radio)){throw 'The radio process is still running. Wait for it to stop before continuing.'}
 }
 function Assert-XoneRadioIdle {
     $running=@(Get-CimInstance Win32_Process -Filter "Name = 'xone-background.exe' OR Name = 'xone-probe.exe' OR Name = 'xone-probe-cpp.exe' OR Name = 'xone-native.exe'" | Where-Object {
@@ -154,7 +154,7 @@ function Initialize-XoneStockDriver([string]$Root,[string]$InstanceId){
         if($service -eq $package.Service){return $service}
         Start-Sleep -Milliseconds 250
     }while([datetime]::UtcNow -lt $deadline)
-    throw 'Windows did not bind the installed Microsoft adapter driver. Setup has retained its installation log.'
+    throw 'Windows did not bind the installed Microsoft adapter driver. Reconnect the adapter and retry Setup.'
 }
 function Initialize-XonePrerequisites([string]$Root,[switch]$AllowPendingRestart){
     $script:XoneSetupStage='RuntimeCheck'
@@ -210,6 +210,10 @@ function Set-XoneSetupConfig([string]$Root,[string]$AdapterId,$Entries){
     $previous=Read-XoneJson $path
     if($previous -and $previous.BridgeBackend){$value.BridgeBackend=[string]$previous.BridgeBackend}
     if($previous -and $previous.AudioProfile){$value.AudioProfile=[string]$previous.AudioProfile}
+    if($previous -and $previous.PSObject.Properties['HeadsetUsbipReceiveMode']){
+        $value.HeadsetUsbipReceiveMode=$previous.HeadsetUsbipReceiveMode
+    }
+    if($previous -and $previous.PSObject.Properties['IdlePowerEnabled']){$value.IdlePowerEnabled=$previous.IdlePowerEnabled}
     try{Write-XoneJson $temporary $value;[void](Read-XoneDeviceConfig $temporary);Write-XoneJson $path $value}
     finally{if(Test-Path -LiteralPath $temporary){Remove-Item -LiteralPath $temporary}}
 }
@@ -364,48 +368,6 @@ function Move-XonePreviousInstallation([string]$Root){
         }
     }
     Unregister-ScheduledTask -TaskName $previousInstallation.Task.TaskName -Confirm:$false
-}
-function Add-XoneApplicationDevice([string]$Root,[string]$InstanceId,[ValidateSet('controller-0b12-usb.json','headset-0b17-usb.json','headset-0b32-usb.json')][string]$Profile){
-    $path=Join-Path $Root 'config/devices.local.json'
-    $config=Read-XoneDeviceConfig $path -AllowEmpty
-    $InstanceId=Resolve-XoneAdapterInstance $InstanceId
-    if($config.AdapterInstanceId -and $config.AdapterInstanceId -ne $InstanceId){throw 'Select the adapter saved by this application.'}
-    Stop-XoneManagedBridge $Root;Assert-XoneRadioIdle
-    if(-not (Test-XoneFirmware $Root)){throw 'Complete adapter setup first.'}
-    if((Get-PnpDeviceProperty -InstanceId $InstanceId -KeyName DEVPKEY_Device_Service).Data -ne 'WinUSB'){throw 'Complete adapter setup first.'}
-    $stamp=[guid]::NewGuid().ToString('N');$stop=Join-Path $Root ('work/enroll-'+$stamp+'.stop');$log=Join-Path $Root ('work/enroll-'+$stamp+'.log');$errorLog=Join-Path $Root ('work/enroll-'+$stamp+'.err')
-    $arguments='controller-test --instance '+(Quote-XonePath $InstanceId)+' --firmware '+(Quote-XonePath (Join-Path $Root 'work/firmware/FW_ACC_00U.bin'))+' --seconds 90 --stop-file '+(Quote-XonePath $stop)
-    $process=Start-Process -FilePath (Join-Path $Root 'outputs/xone-probe.exe') -ArgumentList $arguments -WorkingDirectory $Root -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError $errorLog -PassThru
-    $found=$null;$stream=$null;$reader=$null
-    try{
-        $deadline=[datetime]::UtcNow.AddSeconds(90);$observed=@{};$pendingText=''
-        while(-not $process.HasExited -and [datetime]::UtcNow -lt $deadline){
-            if(-not $reader -and [IO.File]::Exists($log)){$stream=[IO.FileStream]::new($log,[IO.FileMode]::Open,[IO.FileAccess]::Read,([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete));$reader=[IO.StreamReader]::new($stream)}
-            if($reader){
-                $pendingText+=$reader.ReadToEnd()
-                $lastNewline=$pendingText.LastIndexOf("`n")
-                $completeText=if($lastNewline -ge 0){$pendingText.Substring(0,$lastNewline+1)}else{''}
-                $pendingText=if($lastNewline -ge 0){$pendingText.Substring($lastNewline+1)}else{$pendingText}
-                if($pendingText.Length -gt 131072){throw 'Malformed enrollment output. Restart the adapter and try again.'}
-                foreach($line in ($completeText -split "`n")){
-                    foreach($mac in @(Get-XoneDiscoveredMacs $line)){if($mac -notin @($config.Devices.Mac)){$observed[$mac]=$true}}
-                }
-            }
-            if($observed.Count -gt 1){throw 'More than one new device was found. Turn off the other Xbox devices and try again.'}
-            if($observed.Count -eq 1){$found=@($observed.Keys)[0];break}
-            Start-Sleep -Milliseconds 250;$process.Refresh()
-        }
-        if(-not $found){throw 'No new device connected. Turn on pairing on the selected device and press the adapter pairing button, then try again.'}
-    }finally{
-        if($reader){$reader.Dispose()}elseif($stream){$stream.Dispose()}
-        [IO.File]::WriteAllText($stop,'stop')
-        if(-not $process.WaitForExit(10000)){$process.Kill();$process.WaitForExit();throw 'The enrollment radio session did not stop cleanly. Reconnect the adapter before retrying.'}
-    }
-    if($process.ExitCode -ne 0){throw 'The radio session failed. Reconnect the adapter and retry; your saved devices were preserved.'}
-    $name=switch($Profile){'controller-0b12-usb.json'{'controller'};'headset-0b17-usb.json'{'older-headset'};'headset-0b32-usb.json'{'newer-headset'}}
-    $original=Read-XoneJson $path
-    $entries=@($original.Devices | Where-Object {$_.Profile -ne $Profile})+@([pscustomobject]@{Name=$name;Mac=$found;Profile=$Profile})
-    Set-XoneSetupConfig $Root $InstanceId $entries
 }
 function Restore-XoneForRemoval([string]$Root){
     Assert-XonePanelClosed $Root

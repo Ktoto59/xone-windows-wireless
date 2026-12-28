@@ -25,6 +25,13 @@ try{
     [IO.File]::WriteAllBytes($taskFixture,[Text.Encoding]::UTF8.GetBytes($taskSid))
     $taskRejected=$false;try{Assert-PublicReleaseBinary $taskFixture}catch{$taskRejected=$true}
     if(-not $taskRejected){throw 'User SID accepted'}
+    foreach($marker in @('XONE_CPP_LOG_DIR','XONE_CPP_TRACE','XONE_AUDIO_TRACE','native-crash-stack.txt','--capture','--status-file','--verbose','.jsonl','Cannot write controller status','journal_stopping','AUDIO RX WCID=')){
+        foreach($encoding in @([Text.Encoding]::UTF8,[Text.Encoding]::Unicode)){
+            [IO.File]::WriteAllBytes($taskFixture,[byte[]]@(0)+$encoding.GetBytes($marker))
+            $taskRejected=$false;try{Assert-PublicReleaseBinary $taskFixture}catch{$taskRejected=$true}
+            if(-not $taskRejected){throw ('Logging marker accepted: '+$marker)}
+        }
+    }
     [IO.File]::WriteAllBytes($taskFixture,[Text.Encoding]::UTF8.GetBytes('045E:02FE 40E8C37A-1A80-41D6-A4BB-0578AD2B7A18'))
     Assert-PublicReleaseBinary $taskFixture
     Write-Output 'PASS release binary privacy: ASCII/UTF-16 paths, odd alignment, SID rejection and public constants'
